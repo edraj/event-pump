@@ -41,6 +41,7 @@ public static class AmplitudeValueNormalizer
         ["category_name"] = Kind.LowerSnake,
         ["collection_name"] = Kind.LowerSnake,
         ["banner_name"] = Kind.LowerSnake,
+        ["brand_name"] = Kind.LowerSnake,
     };
 
     /// <summary>

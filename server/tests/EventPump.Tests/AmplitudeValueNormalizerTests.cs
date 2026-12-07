@@ -97,6 +97,17 @@ public class AmplitudeValueNormalizerTests
         Assert.Equal(expected, AmplitudeValueNormalizer.NormalizeOrNull("banner_name", S(raw)));
     }
 
+    // --------------------------------------------------------- brand_name
+
+    [Theory]
+    [InlineData("Hisense", "hisense")]
+    [InlineData("hisense-ejjpp", "hisense_ejjpp")] // backend slug with dmart suffix
+    [InlineData("Samsung Electronics", "samsung_electronics")]
+    public void BrandName_snake_cases(string raw, string expected)
+    {
+        Assert.Equal(expected, AmplitudeValueNormalizer.NormalizeOrNull("brand_name", S(raw)));
+    }
+
     // ----------------------------------------------------- pass-through
 
     [Fact]

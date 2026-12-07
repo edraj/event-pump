@@ -40,6 +40,7 @@ public static class AmplitudeValueNormalizer
         ["sort_type"] = Kind.LowerSnake,
         ["category_name"] = Kind.LowerSnake,
         ["collection_name"] = Kind.LowerSnake,
+        ["banner_name"] = Kind.LowerSnake,
     };
 
     /// <summary>

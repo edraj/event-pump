@@ -86,6 +86,17 @@ public class AmplitudeValueNormalizerTests
         Assert.Equal(expected, AmplitudeValueNormalizer.NormalizeOrNull("collection_name", S(raw)));
     }
 
+    // -------------------------------------------------------- banner_name
+
+    [Theory]
+    [InlineData("Tablets", "tablets")]
+    [InlineData("World Cup 2026", "world_cup_2026")]
+    [InlineData("Scratch & Win", "scratch_win")]
+    public void BannerName_snake_cases(string raw, string expected)
+    {
+        Assert.Equal(expected, AmplitudeValueNormalizer.NormalizeOrNull("banner_name", S(raw)));
+    }
+
     // ----------------------------------------------------- pass-through
 
     [Fact]

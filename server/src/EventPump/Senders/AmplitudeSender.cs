@@ -103,7 +103,20 @@ public sealed class AmplitudeSender : IDestinationSender
                     // EP owns this one: a producer's copy, or a plan rename
                     // onto it, would put the key in the object twice.
                     if (prop.NameEquals(SourcePlatformProperty)) continue;
-                    prop.WriteTo(writer);
+                    // Amplitude-only value normalisation: lowercase +
+                    // snake_case for an allowlist of TSD stable-key fields
+                    // (tab_name, sort_type, category_name, ...). Returns null
+                    // for every other key, leaving MoEngage / Adjust / GA4
+                    // untouched since they don't share this writer.
+                    var normalized = AmplitudeValueNormalizer.NormalizeOrNull(prop.Name, prop.Value);
+                    if (normalized is not null)
+                    {
+                        writer.WriteString(prop.Name, normalized);
+                    }
+                    else
+                    {
+                        prop.WriteTo(writer);
+                    }
                 }
             }
             writer.WriteString(SourcePlatformProperty, sourcePlatform);

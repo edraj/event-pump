@@ -41,6 +41,7 @@ public static class AmplitudeItemsBuilder
     {
         "view_wishlist",
         "view_cart",
+        "start_checkout",
     };
 
     /// <summary>

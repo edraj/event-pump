@@ -96,6 +96,7 @@ public sealed class AmplitudeSender : IDestinationSender
             // plan's resolver passes those through; Amplitude only takes an
             // object, so they contribute nothing rather than throwing on every
             // attempt and counting against the circuit breaker.
+            var buildItems = AmplitudeItemsBuilder.AppliesTo(item.EventName);
             if (properties.RootElement.ValueKind == JsonValueKind.Object)
             {
                 foreach (var prop in properties.RootElement.EnumerateObject())
@@ -103,6 +104,11 @@ public sealed class AmplitudeSender : IDestinationSender
                     // EP owns this one: a producer's copy, or a plan rename
                     // onto it, would put the key in the object twice.
                     if (prop.NameEquals(SourcePlatformProperty)) continue;
+                    // On ecommerce items[] events the per-product flat keys
+                    // (product_id, brand_name, …) are lifted into items[0]
+                    // after this loop; skip them here so they do not appear
+                    // at the top level of the Amplitude payload.
+                    if (buildItems && AmplitudeItemsBuilder.IsItemKey(prop.Name)) continue;
                     // Amplitude-only value normalisation: lowercase +
                     // snake_case for an allowlist of TSD stable-key fields
                     // (tab_name, sort_type, category_name, ...). Returns null
@@ -120,6 +126,10 @@ public sealed class AmplitudeSender : IDestinationSender
                 }
             }
             writer.WriteString(SourcePlatformProperty, sourcePlatform);
+            if (buildItems)
+            {
+                AmplitudeItemsBuilder.WriteItemsArray(writer, properties.RootElement);
+            }
             writer.WriteEndObject();
             if (attributes is not null) WriteUserProperties(writer, attributes.RootElement);
             writer.WriteEndObject();

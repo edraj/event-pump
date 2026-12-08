@@ -430,6 +430,112 @@ public class AmplitudeItemsBuilderTests
         Assert.Equal("honor-cj74x", attrs.GetProperty("brand_names")[0].GetString());
     }
 
+    private static TrackingPlan CartPlan() => TrackingPlan.Parse(
+        """
+        {
+          "events": {
+            "view_cart": {
+              "origin": "client",
+              "destinations": ["amplitude"],
+              "properties": [
+                "journey_name", "sub_journey_name", "page_type",
+                "country", "account_type", "language",
+                "currency", "value", "item_list_id", "item_list_name", "products_count",
+                "product_ids", "product_names",
+                "brand_ids", "brand_names",
+                "prices", "quantities", "variant_keys"
+              ]
+            }
+          },
+          "destinations": {
+            "amplitude": {
+              "events": {
+                "view_cart": {
+                  "name": "Cart Viewed",
+                  "properties": {
+                    "journey_name": "journey_name",
+                    "sub_journey_name": "sub_journey_name",
+                    "page_type": "page_type",
+                    "country": "country_cd",
+                    "account_type": "account_type",
+                    "language": "language_cd",
+                    "currency": "currency",
+                    "value": "value",
+                    "item_list_id": "item_list_id",
+                    "item_list_name": "item_list_name",
+                    "products_count": "products_count",
+                    "product_ids": "product_ids",
+                    "product_names": "product_names",
+                    "brand_ids": "brand_ids",
+                    "brand_names": "brand_names",
+                    "prices": "prices",
+                    "quantities": "quantities",
+                    "variant_keys": "variant_keys"
+                  }
+                }
+              }
+            }
+          }
+        }
+        """);
+
+    [Fact]
+    public async Task Amplitude_view_cart_zips_quantities_into_items_quantity()
+    {
+        // Two cart lines with different quantities — the per-item quantity from
+        // the `quantities` column wins over the default-to-1 fallback.
+        const string props = """
+            {
+              "journey_name":"ecommerce","sub_journey_name":"cart","page_type":"cart_screen",
+              "country":"iq","account_type":"logged_in","language":"en",
+              "currency":"iqd","value":490000,
+              "item_list_id":"cart","item_list_name":"Cart","products_count":2,
+              "product_ids":["sn-a","sn-b"],
+              "product_names":["slug-a","slug-b"],
+              "brand_ids":["brand-a","brand-b"],
+              "brand_names":["honor-cj74x","samsung-ab12x"],
+              "prices":[170000,80000],
+              "quantities":[2,1],
+              "variant_keys":["vk-a","vk-b"]
+            }
+            """;
+        var stub = new StubHandler();
+        await new AmplitudeSender(TenantFactory.From(Config(), CartPlan()), TenantFactory.TimeoutMs, handler: stub).SendAsync(
+            Item("amplitude", "view_cart", props), default);
+
+        using var doc = JsonDocument.Parse(stub.Bodies[0]);
+        var ep = doc.RootElement.GetProperty("events")[0].GetProperty("event_properties");
+
+        // Cart-level fields stay at the top.
+        Assert.Equal(490000, ep.GetProperty("value").GetInt32());
+        Assert.Equal("cart", ep.GetProperty("item_list_id").GetString());
+
+        var items = ep.GetProperty("items");
+        Assert.Equal(2, items.GetArrayLength());
+
+        // Per-item quantities carry through, not the default.
+        Assert.Equal(2, items[0].GetProperty("quantity").GetInt32());
+        Assert.Equal(1, items[1].GetProperty("quantity").GetInt32());
+        Assert.Equal(170000, items[0].GetProperty("price").GetInt32());
+        // Suffix strip still runs via brand_name normaliser rule.
+        Assert.Equal("honor", items[0].GetProperty("item_brand").GetString());
+        Assert.Equal("samsung", items[1].GetProperty("item_brand").GetString());
+    }
+
+    [Fact]
+    public async Task Amplitude_view_wishlist_still_defaults_quantity_when_no_quantities_column()
+    {
+        // view_wishlist carries no `quantities` column — each item still gets
+        // the quantity:1 default.
+        var stub = new StubHandler();
+        await new AmplitudeSender(TenantFactory.From(Config(), WishlistPlan()), TenantFactory.TimeoutMs, handler: stub).SendAsync(
+            Item("amplitude", "view_wishlist", WishlistProps), default);
+        using var doc = JsonDocument.Parse(stub.Bodies[0]);
+        var items = doc.RootElement.GetProperty("events")[0].GetProperty("event_properties").GetProperty("items");
+        Assert.Equal(1, items[0].GetProperty("quantity").GetInt32());
+        Assert.Equal(1, items[1].GetProperty("quantity").GetInt32());
+    }
+
     [Fact]
     public async Task Amplitude_view_wishlist_tolerates_misaligned_array_lengths()
     {

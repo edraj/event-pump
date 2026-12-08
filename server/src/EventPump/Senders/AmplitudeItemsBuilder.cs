@@ -40,6 +40,7 @@ public static class AmplitudeItemsBuilder
     private static readonly HashSet<string> MultiItemEvents = new(StringComparer.Ordinal)
     {
         "view_wishlist",
+        "view_cart",
     };
 
     /// <summary>
@@ -86,6 +87,7 @@ public static class AmplitudeItemsBuilder
             ["category_ids"] = ("category_id", "item_category_id"),
             ["category_names"] = ("category_name", "item_category3"),
             ["prices"] = ("price", "price"),
+            ["quantities"] = ("quantity", "quantity"),
             ["variant_keys"] = ("variant_key", "item_variant"),
             ["variant_names"] = ("variant_name", "item_variant_name"),
             ["colors"] = ("color", "item_color"),
@@ -208,15 +210,20 @@ public static class AmplitudeItemsBuilder
             if (journeyName is not null) writer.WriteString("item_category", journeyName);
             if (subJourneyName is not null) writer.WriteString("item_category2", subJourneyName);
 
+            var wroteQuantity = false;
             foreach (var (singularKey, itemKey, elements) in columns)
             {
                 if (i >= elements.Length) continue;
                 var element = elements[i];
                 if (IsEmpty(element)) continue;
                 WriteItemField(writer, singularKey, itemKey, element);
+                if (itemKey == "quantity") wroteQuantity = true;
             }
 
-            writer.WriteNumber("quantity", 1);
+            // Default quantity to 1 for list events (view_wishlist) that never
+            // emit a quantities column. view_cart carries the real per-item
+            // quantity through the quantities array.
+            if (!wroteQuantity) writer.WriteNumber("quantity", 1);
             writer.WriteEndObject();
         }
     }

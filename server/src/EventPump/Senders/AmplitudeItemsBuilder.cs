@@ -45,6 +45,7 @@ public static class AmplitudeItemsBuilder
         "choose_shipping_address",
         "choose_payment_method",
         "attempt_payment",
+        "place_order",
     };
 
     /// <summary>

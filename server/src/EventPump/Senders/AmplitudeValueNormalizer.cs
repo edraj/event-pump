@@ -24,7 +24,7 @@ public static class AmplitudeValueNormalizer
     {
         /// <summary>Lowercase only. For single-word tokens whose TSD form
         /// is just the lowercase of the UI label (e.g. "WishList" →
-        /// "wishlist", "Brands" → "brands").</summary>
+        /// "wishlist", "Brands" → "brands", "Baghdad" → "baghdad").</summary>
         LowerOnly,
         /// <summary>Lowercase + non-alphanumeric → '_', with camelCase split
         /// on uppercase boundaries (e.g. "priceHighToLow" → "price_high_to_low",
@@ -51,6 +51,7 @@ public static class AmplitudeValueNormalizer
         ["banner_name"] = Kind.LowerSnake,
         ["brand_name"] = Kind.LowerSnakeStripSuffix,
         ["seller_name"] = Kind.LowerSnake,
+        ["default_state_name"] = Kind.LowerOnly,
     };
 
     /// <summary>

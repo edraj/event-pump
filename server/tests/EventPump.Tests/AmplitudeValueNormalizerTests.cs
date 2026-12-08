@@ -159,4 +159,14 @@ public class AmplitudeValueNormalizerTests
         Assert.Equal("home_security",
             AmplitudeValueNormalizer.NormalizeOrNull("category_name", S("-Home Security-")));
     }
+
+    // ----------------------------------------------------- state name casing
+
+    [Fact]
+    public void Default_state_name_lowercases()
+    {
+        Assert.Equal("baghdad", AmplitudeValueNormalizer.NormalizeOrNull("default_state_name", S("Baghdad")));
+        Assert.Equal("baghdad", AmplitudeValueNormalizer.NormalizeOrNull("default_state_name", S("baghdad")));
+        Assert.Equal("erbil",   AmplitudeValueNormalizer.NormalizeOrNull("default_state_name", S("Erbil")));
+    }
 }

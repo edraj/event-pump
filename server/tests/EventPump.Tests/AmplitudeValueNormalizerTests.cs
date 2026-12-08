@@ -110,6 +110,18 @@ public class AmplitudeValueNormalizerTests
         Assert.Equal(expected, AmplitudeValueNormalizer.NormalizeOrNull("brand_name", S(raw)));
     }
 
+    // -------------------------------------------------------- seller_name
+
+    [Theory]
+    [InlineData("Zainiraq", "zainiraq")]    // TitleCase slug, no suffix
+    [InlineData("alae556", "alae556")]      // mixed slug, no suffix
+    [InlineData("zain-mart-xyz99", "zain_mart")] // suffix stripped
+    [InlineData("Next Generation", "next_generation")]
+    public void SellerName_strips_dmart_suffix(string raw, string expected)
+    {
+        Assert.Equal(expected, AmplitudeValueNormalizer.NormalizeOrNull("seller_name", S(raw)));
+    }
+
     // ----------------------------------------------------- pass-through
 
     [Fact]

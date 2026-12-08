@@ -257,4 +257,206 @@ public class AmplitudeItemsBuilderTests
         Assert.False(props.TryGetProperty("items", out _));
         Assert.Equal("honor", props.GetProperty("search_term").GetString());
     }
+
+    private static TrackingPlan WishlistPlan() => TrackingPlan.Parse(
+        """
+        {
+          "events": {
+            "view_wishlist": {
+              "origin": "client",
+              "destinations": ["amplitude", "moengage"],
+              "properties": [
+                "journey_name", "sub_journey_name", "page_type",
+                "country", "account_type", "language",
+                "currency", "item_list_id", "item_list_name", "products_count",
+                "product_ids", "product_names",
+                "brand_ids", "brand_names",
+                "seller_ids", "seller_names",
+                "category_ids", "category_names",
+                "prices", "variant_keys", "links"
+              ]
+            }
+          },
+          "destinations": {
+            "amplitude": {
+              "events": {
+                "view_wishlist": {
+                  "name": "Wishlist Viewed",
+                  "properties": {
+                    "journey_name": "journey_name",
+                    "sub_journey_name": "sub_journey_name",
+                    "page_type": "page_type",
+                    "country": "country_cd",
+                    "account_type": "account_type",
+                    "language": "language_cd",
+                    "currency": "currency",
+                    "item_list_id": "item_list_id",
+                    "item_list_name": "item_list_name",
+                    "products_count": "products_count",
+                    "product_ids": "product_ids",
+                    "product_names": "product_names",
+                    "brand_ids": "brand_ids",
+                    "brand_names": "brand_names",
+                    "seller_ids": "seller_ids",
+                    "seller_names": "seller_names",
+                    "category_ids": "category_ids",
+                    "category_names": "category_names",
+                    "prices": "prices",
+                    "variant_keys": "variant_keys",
+                    "links": "links"
+                  }
+                }
+              }
+            },
+            "moengage": {
+              "events": {
+                "view_wishlist": {
+                  "name": "Wishlist Viewed",
+                  "properties": {
+                    "products_count": "products_count",
+                    "product_ids": "product_ids",
+                    "product_names": "product_names",
+                    "brand_names": "brand_names"
+                  }
+                }
+              }
+            }
+          }
+        }
+        """);
+
+    private const string WishlistProps = """
+        {
+          "journey_name":"ecommerce",
+          "sub_journey_name":"wishlist",
+          "page_type":"wishlist_screen",
+          "country":"iq",
+          "account_type":"logged_in",
+          "language":"en",
+          "currency":"iqd",
+          "item_list_id":"wishlist",
+          "item_list_name":"Wishlist",
+          "products_count":2,
+          "product_ids":["sn-honor-x5c","sn-honor-x6c"],
+          "product_names":["honor-x5c-dual-sim","honor-x6c-dual-sim"],
+          "brand_ids":["honor","honor"],
+          "brand_names":["honor-cj74x","honor-cj74x"],
+          "seller_ids":["elryan",""],
+          "seller_names":["elryan-info",""],
+          "category_ids":["cat-mob","cat-mob"],
+          "category_names":["mobiles-w510b","mobiles-w510b"],
+          "prices":[319300,214250],
+          "variant_keys":["vkey-1",""],
+          "links":[
+            "https://uat.zainmart.com/products/honor-x5c-dual-sim/sellers/elryan/vkey-1",
+            "https://uat.zainmart.com/products/honor-x6c-dual-sim"
+          ]
+        }
+        """;
+
+    [Fact]
+    public async Task Amplitude_zips_parallel_arrays_into_items_for_view_wishlist()
+    {
+        var stub = new StubHandler();
+        await new AmplitudeSender(TenantFactory.From(Config(), WishlistPlan()), TenantFactory.TimeoutMs, handler: stub).SendAsync(
+            Item("amplitude", "view_wishlist", WishlistProps), default);
+
+        using var doc = JsonDocument.Parse(stub.Bodies[0]);
+        var props = doc.RootElement.GetProperty("events")[0].GetProperty("event_properties");
+
+        // Parallel arrays are gone from the top level.
+        Assert.False(props.TryGetProperty("product_ids", out _));
+        Assert.False(props.TryGetProperty("product_names", out _));
+        Assert.False(props.TryGetProperty("brand_names", out _));
+        Assert.False(props.TryGetProperty("seller_names", out _));
+        Assert.False(props.TryGetProperty("category_names", out _));
+        Assert.False(props.TryGetProperty("prices", out _));
+        Assert.False(props.TryGetProperty("variant_keys", out _));
+        Assert.False(props.TryGetProperty("links", out _));
+
+        // Event-level fields (list attribution + currency + common block) stay at the top.
+        Assert.Equal("iqd", props.GetProperty("currency").GetString());
+        Assert.Equal("wishlist", props.GetProperty("item_list_id").GetString());
+        Assert.Equal("Wishlist", props.GetProperty("item_list_name").GetString());
+        Assert.Equal(2, props.GetProperty("products_count").GetInt32());
+        Assert.Equal("iq", props.GetProperty("country_cd").GetString());
+        Assert.Equal("en", props.GetProperty("language_cd").GetString());
+
+        // items[] has one entry per index with the right item_ keys and values.
+        var items = props.GetProperty("items");
+        Assert.Equal(2, items.GetArrayLength());
+
+        var i0 = items[0];
+        Assert.Equal("ecommerce", i0.GetProperty("item_category").GetString());
+        Assert.Equal("wishlist", i0.GetProperty("item_category2").GetString());
+        Assert.Equal("sn-honor-x5c", i0.GetProperty("item_id").GetString());
+        Assert.Equal("honor-x5c-dual-sim", i0.GetProperty("item_name").GetString());
+        // brand_names[i] flows through LowerSnakeStripSuffix via "brand_name".
+        Assert.Equal("honor", i0.GetProperty("item_brand").GetString());
+        // seller_names[i] flows through LowerSnake via "seller_name" — '-info' kept.
+        Assert.Equal("elryan_info", i0.GetProperty("item_seller").GetString());
+        // category_names[i] snake-cased via "category_name".
+        Assert.Equal("mobiles_w510b", i0.GetProperty("item_category3").GetString());
+        Assert.Equal(319300, i0.GetProperty("price").GetInt32());
+        Assert.Equal("vkey-1", i0.GetProperty("item_variant").GetString());
+        Assert.Equal(
+            "https://uat.zainmart.com/products/honor-x5c-dual-sim/sellers/elryan/vkey-1",
+            i0.GetProperty("item_link").GetString());
+        Assert.Equal(1, i0.GetProperty("quantity").GetInt32());
+
+        var i1 = items[1];
+        Assert.Equal("sn-honor-x6c", i1.GetProperty("item_id").GetString());
+        Assert.Equal("honor", i1.GetProperty("item_brand").GetString());
+        Assert.Equal(214250, i1.GetProperty("price").GetInt32());
+        // Empty seller / variant slots drop their keys rather than write ''.
+        Assert.False(i1.TryGetProperty("item_seller", out _));
+        Assert.False(i1.TryGetProperty("item_seller_id", out _));
+        Assert.False(i1.TryGetProperty("item_variant", out _));
+    }
+
+    [Fact]
+    public async Task MoEngage_view_wishlist_keeps_parallel_arrays_no_items()
+    {
+        var stub = new StubHandler();
+        await new MoEngageSender(TenantFactory.From(Config(), WishlistPlan()), TenantFactory.TimeoutMs, handler: stub).SendAsync(
+            Item("moengage", "view_wishlist", WishlistProps), default);
+
+        using var doc = JsonDocument.Parse(stub.Bodies[0]);
+        var attrs = doc.RootElement.GetProperty("actions")[0].GetProperty("attributes");
+
+        Assert.False(attrs.TryGetProperty("items", out _));
+        Assert.Equal(2, attrs.GetProperty("product_ids").GetArrayLength());
+        // Raw suffix kept for MoEngage — no Amplitude-only normaliser runs here.
+        Assert.Equal("honor-cj74x", attrs.GetProperty("brand_names")[0].GetString());
+    }
+
+    [Fact]
+    public async Task Amplitude_view_wishlist_tolerates_misaligned_array_lengths()
+    {
+        // Producer sends a shorter prices array. The longer arrays still produce
+        // items[] entries; the shorter one just drops its field past its length.
+        const string props = """
+            {
+              "journey_name":"ecommerce",
+              "sub_journey_name":"wishlist",
+              "page_type":"wishlist_screen",
+              "country":"iq","account_type":"not_logged_in","language":"en",
+              "currency":"iqd","item_list_id":"wishlist","item_list_name":"Wishlist",
+              "products_count":2,
+              "product_ids":["a","b"],
+              "product_names":["slug-a","slug-b"],
+              "prices":[100]
+            }
+            """;
+        var stub = new StubHandler();
+        await new AmplitudeSender(TenantFactory.From(Config(), WishlistPlan()), TenantFactory.TimeoutMs, handler: stub).SendAsync(
+            Item("amplitude", "view_wishlist", props), default);
+
+        using var doc = JsonDocument.Parse(stub.Bodies[0]);
+        var items = doc.RootElement.GetProperty("events")[0].GetProperty("event_properties").GetProperty("items");
+        Assert.Equal(2, items.GetArrayLength());
+        Assert.Equal(100, items[0].GetProperty("price").GetInt32());
+        Assert.False(items[1].TryGetProperty("price", out _));
+        Assert.Equal("b", items[1].GetProperty("item_id").GetString());
+    }
 }

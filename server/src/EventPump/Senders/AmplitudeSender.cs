@@ -108,7 +108,7 @@ public sealed class AmplitudeSender : IDestinationSender
                     // (product_id, brand_name, …) are lifted into items[0]
                     // after this loop; skip them here so they do not appear
                     // at the top level of the Amplitude payload.
-                    if (buildItems && AmplitudeItemsBuilder.IsItemKey(prop.Name)) continue;
+                    if (buildItems && AmplitudeItemsBuilder.IsItemKey(item.EventName, prop.Name)) continue;
                     // Amplitude-only value normalisation: lowercase +
                     // snake_case for an allowlist of TSD stable-key fields
                     // (tab_name, sort_type, category_name, ...). Returns null
@@ -128,7 +128,7 @@ public sealed class AmplitudeSender : IDestinationSender
             writer.WriteString(SourcePlatformProperty, sourcePlatform);
             if (buildItems)
             {
-                AmplitudeItemsBuilder.WriteItemsArray(writer, properties.RootElement);
+                AmplitudeItemsBuilder.WriteItemsArray(writer, item.EventName, properties.RootElement);
             }
             writer.WriteEndObject();
             if (attributes is not null) WriteUserProperties(writer, attributes.RootElement);

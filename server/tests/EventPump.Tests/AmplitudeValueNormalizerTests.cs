@@ -113,11 +113,13 @@ public class AmplitudeValueNormalizerTests
     // -------------------------------------------------------- seller_name
 
     [Theory]
-    [InlineData("Zainiraq", "zainiraq")]    // TitleCase slug, no suffix
-    [InlineData("alae556", "alae556")]      // mixed slug, no suffix
-    [InlineData("zain-mart-xyz99", "zain_mart")] // suffix stripped
+    [InlineData("Zainiraq", "zainiraq")]                          // TitleCase passthrough
+    [InlineData("alae556", "alae556")]
+    [InlineData("DNA", "dna")]
+    [InlineData("nextgeneration-info", "nextgeneration_info")]    // '-info' is meaningful; KEEP
+    [InlineData("karadahstoregaming-info", "karadahstoregaming_info")]
     [InlineData("Next Generation", "next_generation")]
-    public void SellerName_strips_dmart_suffix(string raw, string expected)
+    public void SellerName_lower_snakes_but_keeps_hyphen_segments(string raw, string expected)
     {
         Assert.Equal(expected, AmplitudeValueNormalizer.NormalizeOrNull("seller_name", S(raw)));
     }

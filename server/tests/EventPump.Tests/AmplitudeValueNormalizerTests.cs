@@ -100,10 +100,12 @@ public class AmplitudeValueNormalizerTests
     // --------------------------------------------------------- brand_name
 
     [Theory]
-    [InlineData("Hisense", "hisense")]
-    [InlineData("hisense-ejjpp", "hisense_ejjpp")] // backend slug with dmart suffix
-    [InlineData("Samsung Electronics", "samsung_electronics")]
-    public void BrandName_snake_cases(string raw, string expected)
+    [InlineData("hisense-ejjpp", "hisense")] // dmart suffix stripped
+    [InlineData("Hisense-EJJPP", "hisense")] // case-insensitive strip
+    [InlineData("samsung", "samsung")]       // no suffix, passes through
+    [InlineData("Apple", "apple")]           // no suffix, lowercased
+    [InlineData("pepsi-cola-abcde", "pepsi_cola")] // only the LAST segment goes
+    public void BrandName_strips_dmart_suffix(string raw, string expected)
     {
         Assert.Equal(expected, AmplitudeValueNormalizer.NormalizeOrNull("brand_name", S(raw)));
     }

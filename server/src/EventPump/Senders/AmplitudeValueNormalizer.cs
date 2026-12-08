@@ -31,6 +31,14 @@ public static class AmplitudeValueNormalizer
         /// "Home Security" → "home_security", "zain-products-eg852" →
         /// "zain_products_eg852").</summary>
         LowerSnake,
+        /// <summary>Drop everything from the last '-' onward, then apply
+        /// LowerSnake to the remainder. Handles the dmart slug convention
+        /// used on brand shortnames, where a human-readable base is
+        /// joined to a random disambiguation tag with a hyphen
+        /// (e.g. "hisense-ejjpp" → "hisense"). A value with no hyphen
+        /// passes through to LowerSnake unchanged ("Samsung" → "samsung").
+        /// </summary>
+        LowerSnakeStripSuffix,
     }
 
     private static readonly Dictionary<string, Kind> Rules = new(StringComparer.Ordinal)
@@ -41,7 +49,7 @@ public static class AmplitudeValueNormalizer
         ["category_name"] = Kind.LowerSnake,
         ["collection_name"] = Kind.LowerSnake,
         ["banner_name"] = Kind.LowerSnake,
-        ["brand_name"] = Kind.LowerSnake,
+        ["brand_name"] = Kind.LowerSnakeStripSuffix,
     };
 
     /// <summary>
@@ -75,11 +83,25 @@ public static class AmplitudeValueNormalizer
         {
             Kind.LowerOnly => raw.ToLowerInvariant(),
             Kind.LowerSnake => ToLowerSnake(raw),
+            Kind.LowerSnakeStripSuffix => ToLowerSnake(StripLastDashSegment(raw)),
             _ => raw,
         };
         if (Remaps.TryGetValue(key, out var remap) && remap.TryGetValue(transformed, out var mapped))
             return mapped;
         return transformed;
+    }
+
+    /// <summary>
+    /// Drops the final hyphen-separated segment of [input] (the dmart
+    /// disambiguation tag). "hisense-ejjpp" → "hisense"; "samsung" (no
+    /// hyphen) passes through. A one-segment input like "-ejjpp" returns
+    /// empty, which <see cref="NormalizeOrNull"/> downstream treats like
+    /// a trimmed string.
+    /// </summary>
+    private static string StripLastDashSegment(string input)
+    {
+        var lastDash = input.LastIndexOf('-');
+        return lastDash < 0 ? input : input[..lastDash];
     }
 
     private static string ToLowerSnake(string input)

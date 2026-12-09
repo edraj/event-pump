@@ -10,9 +10,9 @@ namespace EventPump.Senders;
 /// SPEC §12: builds Amplitude's <c>items[]</c> for the events a tenant lists
 /// in <c>destinations.amplitude.items</c>, from the event's canonical
 /// properties. A single-item event carries one product as flat keys
-/// (<c>product_id</c>, <c>price</c>, …); a multi-item event carries
-/// index-aligned arrays (<c>product_ids[i]</c>, <c>prices[i]</c>, …), and each
-/// index becomes one item. Item keys follow GA4's item schema, with
+/// (<c>product_id</c>, <c>price</c>, …); a multi-item event carries a
+/// <c>products</c> list of objects with the same keys, and each object
+/// becomes one item. Item keys follow GA4's item schema, with
 /// <c>item_*</c> names for the fields it has none for. Only the Amplitude
 /// payload changes: the other destinations get the properties as sent, and GA4
 /// builds its own items[] (<see cref="Ga4EcommerceTransform"/>).
@@ -52,7 +52,7 @@ public static class AmplitudeItemsBuilder
 
     /// <summary>The top-level key a multi-item event carries: an array of
     /// per-line objects (<c>[{product_id, price, …}, …]</c>).</summary>
-    public const string ProductsKey = "products";
+    private const string ProductsKey = ProductArrays.ProductsKey;
 
     /// <summary>
     /// The <c>items</c> array as JSON text, or null when the event isn't
@@ -184,8 +184,7 @@ public static class AmplitudeItemsBuilder
         id.ValueKind == JsonValueKind.Number
         || (id.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(id.GetString()));
 
-    // Producers pad parallel arrays with '' (and null prices) to keep them
-    // aligned; a blank contributes no field rather than an empty one.
+    // A blank ('' or null) contributes no field rather than an empty one.
     private static bool IsEmpty(JsonElement element) =>
         element.ValueKind == JsonValueKind.Null
         || (element.ValueKind == JsonValueKind.String && string.IsNullOrEmpty(element.GetString()));

@@ -1326,12 +1326,25 @@ both are refused anywhere but under `amplitude`.
   `items`: a producer's own copy is replaced, not duplicated. Listed events
   must exist and route to `amplitude`.
 
-  MoEngage accepts arrays of primitives but not arrays of objects, so on the
-  way to MoEngage a `products` list is fanned out into parallel arrays
-  (`product_ids`, `product_names`, `prices`, `quantities`, `brand_names`,
-  `category_names`, `seller_names`, `variant_keys`, `links`, …). Columns are
-  index-aligned: a product missing a field gets a null slot in that column.
-  Every other destination (GA4, Adjust, Meta) sees `products` as sent.
+**MoEngage products as arrays (opt-in, per tenant).**
+`destinations.moengage.products_as_arrays` lists events whose `products` list
+reaches MoEngage as parallel arrays: `product_ids`, `product_names`,
+`product_slugs`, `brand_ids`, `brand_names`, `seller_ids`, `seller_names`,
+`category_ids`, `category_names`, `prices`, `quantities`, `variant_keys`,
+`variant_names`, `colors`, `storages`, `links`, one per product key present.
+MoEngage takes arrays of objects once object attributes are enabled for the
+account; this is for a workspace whose segments and campaigns read the
+parallel arrays. The arrays are index-aligned: a product missing a field gets
+a null slot in that column. A product key outside that list does not reach
+MoEngage, and an array the fan-out writes replaces a producer's own key of
+the same name. Values are sent as the producer sent them, not normalized. The
+fan-out runs on canonical keys before the §6.2 rename, so the event's map
+renames the arrays and lists the ones it keeps. An array key in that map
+counts as declared when the event declares `products`. A map that lists
+`products` itself fails the plan load, as do a listed event that doesn't
+route to `moengage` and the key anywhere but under `moengage`. Unlisted
+events, and every other destination (GA4, Adjust, Meta), get `products` as
+sent.
 
 **Amplitude's user_id-only path.** Amplitude HTTP V2 requires `user_id` **or**
 `device_id` and returns 400 only when both are absent; with no `device_id` it

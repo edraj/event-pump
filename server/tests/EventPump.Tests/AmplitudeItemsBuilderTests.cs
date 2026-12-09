@@ -94,7 +94,7 @@ public class AmplitudeItemsBuilderTests
         return doc.RootElement.GetProperty("events")[0].GetProperty("event_properties").Clone();
     }
 
-    private static async Task<JsonElement> MoEngageAttributes(TrackingPlan plan, string eventName, string propsJson)
+    internal static async Task<JsonElement> MoEngageAttributes(TrackingPlan plan, string eventName, string propsJson)
     {
         var stub = new StubHandler();
         await new MoEngageSender(TenantFactory.From(Config(), plan), TenantFactory.TimeoutMs, handler: stub)
@@ -234,7 +234,7 @@ public class AmplitudeItemsBuilderTests
         Assert.Equal(2, Assert.Single(props.GetProperty("items").EnumerateArray()).GetProperty("quantity").GetInt32());
     }
 
-    private const string CartProps = """
+    internal const string CartProps = """
         {
           "journey_name": "shopping", "sub_journey_name": "cart",
           "currency": "usd", "value": 440, "products_count": 2,
@@ -358,42 +358,5 @@ public class AmplitudeItemsBuilderTests
         Assert.False(attributes.TryGetProperty("items", out _));
         Assert.False(attributes.TryGetProperty("products", out _));
         Assert.Equal("p-1001", attributes.GetProperty("product_id").GetString());
-    }
-
-    [Fact]
-    public async Task MoEngage_fans_out_a_products_list_into_parallel_arrays()
-    {
-        var attributes = await MoEngageAttributes(Plan(), "cart_viewed", CartProps);
-
-        Assert.False(attributes.TryGetProperty("products", out _));
-        Assert.Equal(440, attributes.GetProperty("value").GetInt32());
-
-        var productIds = attributes.GetProperty("product_ids");
-        Assert.Equal(2, productIds.GetArrayLength());
-        Assert.Equal("p-1", productIds[0].GetString());
-        Assert.Equal("p-2", productIds[1].GetString());
-
-        var prices = attributes.GetProperty("prices");
-        Assert.Equal(120, prices[0].GetInt32());
-        Assert.Equal(200, prices[1].GetInt32());
-
-        // Brand label is kept as sent (MoEngage), not normalized.
-        var brandNames = attributes.GetProperty("brand_names");
-        Assert.Equal("acme-x7k2q", brandNames[0].GetString());
-        Assert.Equal("globex-9qa1z", brandNames[1].GetString());
-
-        // Second product has no seller_name — null-padded so columns stay aligned.
-        var sellerNames = attributes.GetProperty("seller_names");
-        Assert.Equal("Northwind Traders", sellerNames[0].GetString());
-        Assert.Equal(JsonValueKind.Null, sellerNames[1].ValueKind);
-    }
-
-    [Fact]
-    public async Task MoEngage_fan_out_is_off_without_products()
-    {
-        var attributes = await MoEngageAttributes(Plan(), "cart_viewed", """{"value":42}""");
-
-        Assert.False(attributes.TryGetProperty("product_ids", out _));
-        Assert.Equal(42, attributes.GetProperty("value").GetInt32());
     }
 }

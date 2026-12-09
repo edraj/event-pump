@@ -170,9 +170,13 @@ public sealed class TrackingPlan
                         $"'{evtName}' does not route to '{destName}'");
                 if (evt.Properties is { } baseProps && overrides.Properties is { } destProps)
                 {
+                    // A products_as_arrays event's map renames the arrays the
+                    // fan-out writes from its declared products list.
+                    var fansOut = dest.ProductsAsArrays?.Contains(evtName) == true
+                                  && baseProps.Contains(ProductArrays.ProductsKey);
                     foreach (var (canonical, _) in destProps)
                     {
-                        if (!baseProps.Contains(canonical))
+                        if (!baseProps.Contains(canonical) && !(fansOut && ProductArrays.IsArrayKey(canonical)))
                             throw new InvalidDataException(
                                 $"tracking plan: destinations.{destName}.events.{evtName}.properties " +
                                 $"references '{canonical}' which is not in the base properties of '{evtName}'");
@@ -180,9 +184,39 @@ public sealed class TrackingPlan
                 }
             }
             ValidateAmplitudeShaping(plan, destName, dest);
+            ValidateProductsAsArrays(plan, destName, dest);
         }
 
         return plan;
+    }
+
+    /// <summary>
+    /// SPEC §12: `destinations.moengage.products_as_arrays`. A listed event
+    /// that doesn't reach MoEngage would leave the fan-out silently off, so it
+    /// fails the plan load.
+    /// </summary>
+    private static void ValidateProductsAsArrays(TrackingPlan plan, string destName, DestinationOverrides dest)
+    {
+        if (dest.ProductsAsArrays is not { } events) return;
+        if (destName != "moengage")
+            throw new InvalidDataException(
+                $"tracking plan: destinations.{destName}: products_as_arrays is only valid under moengage");
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var evtName in events)
+        {
+            if (evtName is null || !plan.Events.TryGetValue(evtName, out var evt) || !evt.Destinations.Contains("moengage"))
+                throw new InvalidDataException(
+                    $"tracking plan: destinations.moengage.products_as_arrays lists '{evtName ?? "null"}', which is not an event routed to moengage");
+            if (!seen.Add(evtName))
+                throw new InvalidDataException(
+                    $"tracking plan: destinations.moengage.products_as_arrays lists '{evtName}' more than once");
+            // The map runs after the fan-out, so a map that keeps `products`
+            // and none of the arrays would drop every product without a word.
+            if (dest.Events.TryGetValue(evtName, out var map) && map.Properties?.ContainsKey(ProductArrays.ProductsKey) == true)
+                throw new InvalidDataException(
+                    $"tracking plan: destinations.moengage.events.{evtName}.properties lists 'products', which " +
+                    "products_as_arrays replaces before the rename; list the arrays to keep (product_ids, prices, …) instead");
+        }
     }
 
     /// <summary>
@@ -346,6 +380,10 @@ public sealed class DestinationOverrides
     /// <summary>SPEC §12, `amplitude` only: which events get an `items[]` array.</summary>
     [JsonPropertyName("items")]
     public ItemsShaping? Items { get; set; }
+
+    /// <summary>SPEC §12, `moengage` only: events whose `products` list reaches MoEngage as parallel arrays.</summary>
+    [JsonPropertyName("products_as_arrays")]
+    public string[]? ProductsAsArrays { get; set; }
 }
 
 public sealed class EventOverride

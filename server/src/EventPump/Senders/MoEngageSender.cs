@@ -45,6 +45,11 @@ public sealed class MoEngageSender : IDestinationSender
         // SPEC §6.2 R3: rename property keys before writing attributes.
         using var properties = JsonDocument.Parse(
             _plan.ResolvePropertiesJson(item.EventName, "moengage", item.PropertiesJson));
+        // MoEngage accepts arrays of primitives but not arrays of objects, so
+        // a multi-item event's products[] is fanned out into parallel arrays.
+        var fannedOut = MoEngageProductsFanOut.FanOutOrNull(properties.RootElement);
+        using var attributes = fannedOut is null ? null : JsonDocument.Parse(fannedOut);
+        var attributesRoot = attributes?.RootElement ?? properties.RootElement;
         var platform = ResolvePlatform(item);
 
         var payload = SenderUtil.WriteJson(writer =>
@@ -56,7 +61,7 @@ public sealed class MoEngageSender : IDestinationSender
             writer.WriteStartObject();
             writer.WriteString("action", _plan.ResolveEventName(item.EventName, "moengage"));
             writer.WritePropertyName("attributes");
-            properties.RootElement.WriteTo(writer);
+            attributesRoot.WriteTo(writer);
             if (platform is not null) writer.WriteString("platform", platform);
             writer.WriteNumber("current_time",
                 new DateTimeOffset(item.OccurredAt, TimeSpan.Zero).ToUnixTimeSeconds());

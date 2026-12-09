@@ -136,12 +136,11 @@ public class AmplitudeItemsBuilderTests
     {
         var props = await AmplitudeProps(Plan(), "product_viewed", ProductProps);
 
-        foreach (var lifted in new[] { "product_id", "product_name", "brand_name", "seller_name", "category_name", "price", "quantity", "color" })
+        foreach (var lifted in new[] { "product_id", "product_name", "brand_name", "seller_name", "category_name", "price", "quantity", "color", "link" })
             Assert.False(props.TryGetProperty(lifted, out _), lifted);
         Assert.Equal("usd", props.GetProperty("currency").GetString());
         Assert.Equal(360, props.GetProperty("value").GetInt32());
         Assert.True(props.GetProperty("in_stock").GetBoolean());
-        Assert.Equal("https://shop.example.com/p/acme-speaker", props.GetProperty("link").GetString());
         Assert.Equal("shopping", props.GetProperty("journey_name").GetString());
 
         var item = Assert.Single(props.GetProperty("items").EnumerateArray());
@@ -156,6 +155,7 @@ public class AmplitudeItemsBuilderTests
         Assert.Equal("black", item.GetProperty("item_color").GetString());
         Assert.Equal(120, item.GetProperty("price").GetInt32());
         Assert.Equal(3, item.GetProperty("quantity").GetInt32());
+        Assert.Equal("https://shop.example.com/p/acme-speaker", item.GetProperty("item_link").GetString());
     }
 
     [Fact]
@@ -238,24 +238,31 @@ public class AmplitudeItemsBuilderTests
         {
           "journey_name": "shopping", "sub_journey_name": "cart",
           "currency": "usd", "value": 440, "products_count": 2,
-          "product_ids": ["p-1", "p-2"],
-          "product_names": ["Acme Speaker", "Globex Lamp"],
-          "brand_names": ["acme-x7k2q", "globex-9qa1z"],
-          "seller_names": ["Northwind Traders", ""],
-          "category_names": ["Home Audio", "Lighting"],
-          "prices": [120, 200],
-          "quantities": [2, 1],
-          "links": ["https://shop.example.com/p/acme-speaker", "https://shop.example.com/p/globex-lamp"]
+          "products": [
+            {
+              "product_id": "p-1", "product_name": "Acme Speaker",
+              "brand_name": "acme-x7k2q", "seller_name": "Northwind Traders",
+              "category_name": "Home Audio",
+              "price": 120, "quantity": 2,
+              "link": "https://shop.example.com/p/acme-speaker"
+            },
+            {
+              "product_id": "p-2", "product_name": "Globex Lamp",
+              "brand_name": "globex-9qa1z",
+              "category_name": "Lighting",
+              "price": 200, "quantity": 1,
+              "link": "https://shop.example.com/p/globex-lamp"
+            }
+          ]
         }
         """;
 
     [Fact]
-    public async Task A_multi_item_event_zips_its_arrays_into_items()
+    public async Task A_multi_item_event_lifts_its_products_list_into_items()
     {
         var props = await AmplitudeProps(Plan(), "cart_viewed", CartProps);
 
-        foreach (var lifted in new[] { "product_ids", "product_names", "brand_names", "seller_names", "category_names", "prices", "quantities", "links" })
-            Assert.False(props.TryGetProperty(lifted, out _), lifted);
+        Assert.False(props.TryGetProperty("products", out _));
         Assert.Equal(440, props.GetProperty("value").GetInt32());
         Assert.Equal(2, props.GetProperty("products_count").GetInt32());
 
@@ -272,14 +279,14 @@ public class AmplitudeItemsBuilderTests
         Assert.Equal("globex", items[1].GetProperty("item_brand").GetString());
         Assert.Equal(200, items[1].GetProperty("price").GetInt32());
         Assert.Equal(1, items[1].GetProperty("quantity").GetInt32());
-        Assert.False(items[1].TryGetProperty("item_seller", out _)); // padded slot
+        Assert.False(items[1].TryGetProperty("item_seller", out _)); // absent on this product
     }
 
     [Fact]
-    public async Task A_multi_item_event_defaults_quantity_and_tolerates_short_arrays()
+    public async Task A_multi_item_event_defaults_quantity_and_skips_missing_fields()
     {
         var items = (await AmplitudeProps(Plan(), "cart_viewed",
-            """{"product_ids":["p-1","p-2"],"prices":[100]}""")).GetProperty("items");
+            """{"products":[{"product_id":"p-1","price":100},{"product_id":"p-2"}]}""")).GetProperty("items");
 
         Assert.Equal(2, items.GetArrayLength());
         Assert.Equal(100, items[0].GetProperty("price").GetInt32());
@@ -289,30 +296,30 @@ public class AmplitudeItemsBuilderTests
     }
 
     [Fact]
-    public async Task A_multi_item_entry_without_a_product_id_is_skipped()
+    public async Task A_product_without_a_product_id_is_skipped()
     {
         var items = (await AmplitudeProps(Plan(), "cart_viewed",
-            """{"product_ids":["p-1",""],"prices":[100,200]}""")).GetProperty("items");
+            """{"products":[{"product_id":"p-1","price":100},{"price":200}]}""")).GetProperty("items");
 
         Assert.Equal("p-1", Assert.Single(items.EnumerateArray()).GetProperty("item_id").GetString());
     }
 
     [Fact]
-    public async Task Without_product_ids_there_are_no_items_and_the_arrays_stay()
+    public async Task Without_a_products_array_there_are_no_items()
     {
-        var props = await AmplitudeProps(Plan(), "cart_viewed", """{"prices":[100,200],"value":300}""");
+        var props = await AmplitudeProps(Plan(), "cart_viewed", """{"value":300}""");
 
         Assert.False(props.TryGetProperty("items", out _));
-        Assert.Equal(2, props.GetProperty("prices").GetArrayLength());
+        Assert.Equal(300, props.GetProperty("value").GetInt32());
     }
 
     [Fact]
-    public async Task A_list_key_that_is_not_an_array_stays_at_the_top()
+    public async Task A_products_key_that_is_not_an_array_stays_at_the_top()
     {
-        var props = await AmplitudeProps(Plan(), "cart_viewed", """{"product_ids":["p-1"],"brand_names":"acme,globex"}""");
+        var props = await AmplitudeProps(Plan(), "cart_viewed", """{"products":"invalid","value":10}""");
 
-        Assert.Equal("acme,globex", props.GetProperty("brand_names").GetString());
-        Assert.False(props.GetProperty("items")[0].TryGetProperty("item_brand", out _));
+        Assert.False(props.TryGetProperty("items", out _));
+        Assert.Equal("invalid", props.GetProperty("products").GetString());
     }
 
     [Fact]
@@ -344,11 +351,49 @@ public class AmplitudeItemsBuilderTests
     }
 
     [Fact]
-    public async Task MoEngage_keeps_the_flat_product_shape()
+    public async Task MoEngage_keeps_the_flat_product_shape_for_single_item_events()
     {
         var attributes = await MoEngageAttributes(Plan(), "product_viewed", ProductProps);
 
         Assert.False(attributes.TryGetProperty("items", out _));
+        Assert.False(attributes.TryGetProperty("products", out _));
         Assert.Equal("p-1001", attributes.GetProperty("product_id").GetString());
+    }
+
+    [Fact]
+    public async Task MoEngage_fans_out_a_products_list_into_parallel_arrays()
+    {
+        var attributes = await MoEngageAttributes(Plan(), "cart_viewed", CartProps);
+
+        Assert.False(attributes.TryGetProperty("products", out _));
+        Assert.Equal(440, attributes.GetProperty("value").GetInt32());
+
+        var productIds = attributes.GetProperty("product_ids");
+        Assert.Equal(2, productIds.GetArrayLength());
+        Assert.Equal("p-1", productIds[0].GetString());
+        Assert.Equal("p-2", productIds[1].GetString());
+
+        var prices = attributes.GetProperty("prices");
+        Assert.Equal(120, prices[0].GetInt32());
+        Assert.Equal(200, prices[1].GetInt32());
+
+        // Brand label is kept as sent (MoEngage), not normalized.
+        var brandNames = attributes.GetProperty("brand_names");
+        Assert.Equal("acme-x7k2q", brandNames[0].GetString());
+        Assert.Equal("globex-9qa1z", brandNames[1].GetString());
+
+        // Second product has no seller_name — null-padded so columns stay aligned.
+        var sellerNames = attributes.GetProperty("seller_names");
+        Assert.Equal("Northwind Traders", sellerNames[0].GetString());
+        Assert.Equal(JsonValueKind.Null, sellerNames[1].ValueKind);
+    }
+
+    [Fact]
+    public async Task MoEngage_fan_out_is_off_without_products()
+    {
+        var attributes = await MoEngageAttributes(Plan(), "cart_viewed", """{"value":42}""");
+
+        Assert.False(attributes.TryGetProperty("product_ids", out _));
+        Assert.Equal(42, attributes.GetProperty("value").GetInt32());
     }
 }

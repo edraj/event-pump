@@ -1312,18 +1312,26 @@ both are refused anywhere but under `amplitude`.
   normalized form could never match and fails the plan load, as do an unknown
   `case`, an invalid regex and unknown keys.
 - `items` — `single_item_events` carry one product as flat keys (`product_id`,
-  `price`, `quantity`, …); `multi_item_events` carry index-aligned arrays
-  (`product_ids[i]`, `prices[i]`, …). Each product becomes one entry of
+  `price`, `quantity`, …); `multi_item_events` carry a `products` array of
+  objects (`[{product_id, price, …}, …]`). Each product becomes one entry of
   `event_properties.items`, with GA4-style item keys (`item_id`, `item_brand`,
   …) and `quantity` defaulting to 1. `item_category_keys` lists event-level
   properties copied into every item as `item_category`, `item_category2`, … in
   order (at most 4); the product's own `category_name` takes the next level.
-  Item values get the `normalize_values` rule of their singular key
-  (`brand_names[i]` as `brand_name`). A product without an id is not an item,
-  and an event with none gets no `items` key, so the flat keys stay. When items
-  are built, the keys they carry leave the top level (on a multi-item event,
-  only actual arrays), and EP owns `items`: a producer's own copy is replaced,
-  not duplicated. Listed events must exist and route to `amplitude`.
+  Item values get the `normalize_values` rule of their canonical key
+  (`brand_name` on a product object as `brand_name`). A product without an id
+  is not an item, and an event with none gets no `items` key, so the flat
+  keys stay. When items are built, the keys they carry leave the top level
+  (on a multi-item event, only the `products` array itself), and EP owns
+  `items`: a producer's own copy is replaced, not duplicated. Listed events
+  must exist and route to `amplitude`.
+
+  MoEngage accepts arrays of primitives but not arrays of objects, so on the
+  way to MoEngage a `products` list is fanned out into parallel arrays
+  (`product_ids`, `product_names`, `prices`, `quantities`, `brand_names`,
+  `category_names`, `seller_names`, `variant_keys`, `links`, …). Columns are
+  index-aligned: a product missing a field gets a null slot in that column.
+  Every other destination (GA4, Adjust, Meta) sees `products` as sent.
 
 **Amplitude's user_id-only path.** Amplitude HTTP V2 requires `user_id` **or**
 `device_id` and returns 400 only when both are absent; with no `device_id` it

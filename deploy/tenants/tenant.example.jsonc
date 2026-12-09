@@ -362,13 +362,15 @@
     },
 
     "amplitude": {
-      // Off unless set (SPEC §12): shaping on the Amplitude payload only;
-      // MoEngage, GA4 and the rest keep the properties as sent.
+      // Off unless set (SPEC §12): shaping on the Amplitude payload only.
       // normalize_values rewrites each listed property's value, keyed by
       // canonical name, so Amplitude groups on one stable form of a label.
       // items lifts the listed events' product keys into an items[] array:
       // single_item_events carry one product as flat keys (product_id, price,
-      // ...), multi_item_events index-aligned arrays (product_ids, prices, ...).
+      // ...); multi_item_events carry a products: [{product_id, price, ...}]
+      // array of objects. On the way to MoEngage, products is fanned out into
+      // parallel arrays (product_ids, prices, ...) since MoEngage accepts
+      // arrays of primitives but not arrays of objects.
       // "normalize_values": {
       //   "category_name": { "case": "snake" },
       //   "brand_name":    { "case": "snake", "strip_suffix": "-[a-z0-9]{5}$" },
@@ -376,6 +378,7 @@
       // },
       // "items": {
       //   "single_item_events": ["product_viewed", "product_added", "product_removed"],
+      //   "multi_item_events":  ["cart_viewed", "checkout_started", "order_placed"],
       //   "item_category_keys": []
       // },
       "events": {

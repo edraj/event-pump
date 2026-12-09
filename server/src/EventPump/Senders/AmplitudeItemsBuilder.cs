@@ -24,7 +24,9 @@ public static class AmplitudeItemsBuilder
     private const string CategoryName = "category_name";
 
     /// <summary>
-    /// Single-item path: flat canonical keys and the item key each becomes.
+    /// Canonical product keys and the item key each becomes. Shared by both
+    /// paths: the single-item path reads these from the top-level props;
+    /// the multi-item path reads them from each object in <c>products[]</c>.
     /// Everything else (<c>currency</c>, <c>value</c>, <c>item_list_id</c>, …)
     /// stays at the top level.
     /// </summary>
@@ -45,32 +47,12 @@ public static class AmplitudeItemsBuilder
         ["variant_name"] = "item_variant_name",
         ["color"] = "item_color",
         ["storage"] = "item_storage",
+        ["link"] = "item_link",
     };
 
-    /// <summary>
-    /// Multi-item path: array keys, the singular canonical key whose
-    /// normalization rule applies to each element (<c>brand_names[i]</c> is
-    /// normalized as <c>brand_name</c>), and the item key it becomes.
-    /// </summary>
-    private static readonly Dictionary<string, (string SingularKey, string ItemKey)> ArrayToItemKey =
-        new(StringComparer.Ordinal)
-        {
-            ["product_ids"] = ("product_id", "item_id"),
-            ["product_names"] = ("product_name", "item_name"),
-            ["brand_ids"] = ("brand_id", "item_brand_id"),
-            ["brand_names"] = ("brand_name", "item_brand"),
-            ["seller_ids"] = ("seller_id", "item_seller_id"),
-            ["seller_names"] = ("seller_name", "item_seller"),
-            ["category_ids"] = ("category_id", "item_category_id"),
-            ["category_names"] = (CategoryName, "item_category"),
-            ["prices"] = ("price", "price"),
-            ["quantities"] = ("quantity", "quantity"),
-            ["variant_keys"] = ("variant_key", "item_variant"),
-            ["variant_names"] = ("variant_name", "item_variant_name"),
-            ["colors"] = ("color", "item_color"),
-            ["storages"] = ("storage", "item_storage"),
-            ["links"] = ("link", "item_link"),
-        };
+    /// <summary>The top-level key a multi-item event carries: an array of
+    /// per-line objects (<c>[{product_id, price, …}, …]</c>).</summary>
+    public const string ProductsKey = "products";
 
     /// <summary>
     /// The <c>items</c> array as JSON text, or null when the event isn't
@@ -92,7 +74,7 @@ public static class AmplitudeItemsBuilder
             writer.WriteStartArray();
             count = single
                 ? WriteSingleItem(writer, shaping, rules, canonicalProps)
-                : WriteZippedItems(writer, shaping, rules, canonicalProps);
+                : WriteProductsItems(writer, shaping, rules, canonicalProps);
             writer.WriteEndArray();
         }
         return count == 0 ? null : Encoding.UTF8.GetString(buffer.WrittenSpan);
@@ -100,16 +82,17 @@ public static class AmplitudeItemsBuilder
 
     /// <summary>
     /// True when a built items[] carries this top-level key's contents, so the
-    /// key is dropped from the top level. On a multi-item event only an array
-    /// is lifted: any other value under an array key is left where it is.
+    /// key is dropped from the top level. For a single-item event each of the
+    /// flat product keys is lifted; for a multi-item event only the
+    /// <c>products</c> array is lifted.
     /// </summary>
     public static bool IsLiftedKey(ItemsShaping shaping, string canonicalEventName, string canonicalKey, JsonElement value)
     {
         if (Array.IndexOf(shaping.SingleItemEvents, canonicalEventName) >= 0)
             return FlatToItemKey.ContainsKey(canonicalKey);
         return Array.IndexOf(shaping.MultiItemEvents, canonicalEventName) >= 0
-               && value.ValueKind == JsonValueKind.Array
-               && ArrayToItemKey.ContainsKey(canonicalKey);
+               && canonicalKey == ProductsKey
+               && value.ValueKind == JsonValueKind.Array;
     }
 
     private static int WriteSingleItem(
@@ -133,36 +116,29 @@ public static class AmplitudeItemsBuilder
         return 1;
     }
 
-    private static int WriteZippedItems(
+    private static int WriteProductsItems(
         Utf8JsonWriter writer, ItemsShaping shaping, IReadOnlyDictionary<string, ValueNormalization>? rules,
         JsonElement props)
     {
-        // Every array the event carries, read index by index. A shorter array
-        // just leaves its field off the items past its end.
-        var columns = new List<(string SingularKey, string ItemKey, JsonElement[] Elements)>();
-        JsonElement[] productIds = [];
-        foreach (var prop in props.EnumerateObject())
-        {
-            if (!ArrayToItemKey.TryGetValue(prop.Name, out var entry) || prop.Value.ValueKind != JsonValueKind.Array)
-                continue;
-            var elements = prop.Value.EnumerateArray().ToArray();
-            columns.Add((entry.SingularKey, ItemKey(shaping, entry.SingularKey, entry.ItemKey), elements));
-            if (prop.Name == "product_ids") productIds = elements;
-        }
+        if (!props.TryGetProperty(ProductsKey, out var products) || products.ValueKind != JsonValueKind.Array)
+            return 0;
 
         var count = 0;
-        for (var i = 0; i < productIds.Length; i++)
+        foreach (var product in products.EnumerateArray())
         {
-            if (!HasIdentity(productIds[i])) continue;
+            if (product.ValueKind != JsonValueKind.Object) continue;
+            if (!product.TryGetProperty("product_id", out var productId) || !HasIdentity(productId)) continue;
+
             writer.WriteStartObject();
             WriteCategories(writer, shaping, rules, props);
             var wroteQuantity = false;
-            foreach (var (singularKey, itemKey, elements) in columns)
+            foreach (var prop in product.EnumerateObject())
             {
-                if (i >= elements.Length || IsEmpty(elements[i])) continue;
-                WriteItemField(writer, rules, singularKey, itemKey, elements[i]);
-                wroteQuantity |= singularKey == "quantity";
+                if (!FlatToItemKey.TryGetValue(prop.Name, out var itemKey) || IsEmpty(prop.Value)) continue;
+                WriteItemField(writer, rules, prop.Name, ItemKey(shaping, prop.Name, itemKey), prop.Value);
+                wroteQuantity |= prop.Name == "quantity";
             }
+            // One of the product unless the producer said how many.
             if (!wroteQuantity) writer.WriteNumber("quantity", 1);
             writer.WriteEndObject();
             count++;

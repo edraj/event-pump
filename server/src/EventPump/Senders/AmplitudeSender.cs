@@ -25,6 +25,9 @@ public sealed class AmplitudeSender : IDestinationSender
     private readonly TrackingPlan _plan;
     private readonly NpgsqlDataSource? _dataSource;
     private readonly HttpClient _http;
+    // SPEC §12: the tenant's opt-in Amplitude shaping; both null when it set none.
+    private readonly Dictionary<string, ValueNormalization>? _normalizeValues;
+    private readonly ItemsShaping? _items;
 
     public AmplitudeSender(TenantConfig tenant, int senderTimeoutMs,
         NpgsqlDataSource? dataSource = null, HttpMessageHandler? handler = null)
@@ -33,6 +36,11 @@ public sealed class AmplitudeSender : IDestinationSender
         _plan = tenant.Plan;
         _dataSource = dataSource;
         _http = SenderUtil.CreateClient(senderTimeoutMs, handler);
+        if (_plan.Destinations.TryGetValue(Destination, out var overrides))
+        {
+            _normalizeValues = overrides.NormalizeValues;
+            _items = overrides.Items;
+        }
     }
 
     public string AppId => _tenant.AppId;
@@ -48,9 +56,22 @@ public sealed class AmplitudeSender : IDestinationSender
         if (deviceId is null && !backendWithNoSessionToWaitFor)
             return SenderUtil.MissingIdentity(item, "no_amplitude_device_id");
 
+        // SPEC §12: the tenant's Amplitude-only shaping, when it set one, runs
+        // on canonical names, before the rename below can move a key out of
+        // its reach. items[] is built from the canonical properties, as GA4's is.
+        var canonicalJson = item.PropertiesJson;
+        string? itemsJson = null;
+        if (_normalizeValues is not null || _items is not null)
+        {
+            using var canonical = JsonDocument.Parse(item.PropertiesJson);
+            if (_items is not null)
+                itemsJson = AmplitudeItemsBuilder.BuildItemsJson(_items, _normalizeValues, item.EventName, canonical.RootElement);
+            canonicalJson = ShapeProperties(item.EventName, canonical.RootElement, itemsJson is not null);
+        }
+
         // SPEC §6.2 R3: rename property keys before writing event_properties.
         using var properties = JsonDocument.Parse(
-            _plan.ResolvePropertiesJson(item.EventName, "amplitude", item.PropertiesJson));
+            _plan.ResolvePropertiesJson(item.EventName, "amplitude", canonicalJson));
         using var registryContext = JsonDocument.Parse(identity?.ContextJson ?? "{}");
         var context = registryContext.RootElement;
         using var eventContextDocument = JsonDocument.Parse(item.ContextJson);
@@ -100,13 +121,19 @@ public sealed class AmplitudeSender : IDestinationSender
             {
                 foreach (var prop in properties.RootElement.EnumerateObject())
                 {
-                    // EP owns this one: a producer's copy, or a plan rename
-                    // onto it, would put the key in the object twice.
+                    // EP owns these: a producer's copy, or a plan rename onto
+                    // one, would put the key in the object twice.
                     if (prop.NameEquals(SourcePlatformProperty)) continue;
+                    if (itemsJson is not null && prop.NameEquals(ItemsProperty)) continue;
                     prop.WriteTo(writer);
                 }
             }
             writer.WriteString(SourcePlatformProperty, sourcePlatform);
+            if (itemsJson is not null)
+            {
+                writer.WritePropertyName(ItemsProperty);
+                writer.WriteRawValue(itemsJson);
+            }
             writer.WriteEndObject();
             if (attributes is not null) WriteUserProperties(writer, attributes.RootElement);
             writer.WriteEndObject();
@@ -150,6 +177,31 @@ public sealed class AmplitudeSender : IDestinationSender
     }
 
     private const string SourcePlatformProperty = "source_platform";
+    private const string ItemsProperty = "items";
+
+    /// <summary>
+    /// The canonical properties with the tenant's value normalization applied
+    /// and, when items[] was built, the keys it carries dropped. A key is only
+    /// dropped when the items hold its contents, so nothing the producer sent
+    /// goes missing.
+    /// </summary>
+    private string ShapeProperties(string eventName, JsonElement canonical, bool itemsBuilt)
+    {
+        if (canonical.ValueKind != JsonValueKind.Object) return canonical.GetRawText();
+        return SenderUtil.WriteJson(writer =>
+        {
+            writer.WriteStartObject();
+            foreach (var prop in canonical.EnumerateObject())
+            {
+                if (itemsBuilt && AmplitudeItemsBuilder.IsLiftedKey(_items!, eventName, canonical, prop.Name, prop.Value)) continue;
+                if (AmplitudeValueNormalizer.NormalizeOrNull(_normalizeValues, prop.Name, prop.Value) is { } normalized)
+                    writer.WriteString(prop.Name, normalized);
+                else
+                    prop.WriteTo(writer);
+            }
+            writer.WriteEndObject();
+        });
+    }
 
     // How far a session's start may sit after the event and still be the one
     // the event belongs to: the Amplitude session id comes from the device's

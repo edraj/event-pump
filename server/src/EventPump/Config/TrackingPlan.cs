@@ -170,18 +170,96 @@ public sealed class TrackingPlan
                         $"'{evtName}' does not route to '{destName}'");
                 if (evt.Properties is { } baseProps && overrides.Properties is { } destProps)
                 {
+                    // A products_as_arrays event's map renames the arrays the
+                    // fan-out writes from its declared products list.
+                    var fansOut = dest.ProductsAsArrays?.Contains(evtName) == true
+                                  && baseProps.Contains(ProductArrays.ProductsKey);
                     foreach (var (canonical, _) in destProps)
                     {
-                        if (!baseProps.Contains(canonical))
+                        if (!baseProps.Contains(canonical) && !(fansOut && ProductArrays.IsArrayKey(canonical)))
                             throw new InvalidDataException(
                                 $"tracking plan: destinations.{destName}.events.{evtName}.properties " +
                                 $"references '{canonical}' which is not in the base properties of '{evtName}'");
                     }
                 }
             }
+            ValidateAmplitudeShaping(plan, destName, dest);
+            ValidateProductsAsArrays(plan, destName, dest);
         }
 
         return plan;
+    }
+
+    /// <summary>
+    /// SPEC §12: `destinations.moengage.products_as_arrays`. A listed event
+    /// that doesn't reach MoEngage would leave the fan-out silently off, so it
+    /// fails the plan load.
+    /// </summary>
+    private static void ValidateProductsAsArrays(TrackingPlan plan, string destName, DestinationOverrides dest)
+    {
+        if (dest.ProductsAsArrays is not { } events) return;
+        if (destName != "moengage")
+            throw new InvalidDataException(
+                $"tracking plan: destinations.{destName}: products_as_arrays is only valid under moengage");
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var evtName in events)
+        {
+            if (evtName is null || !plan.Events.TryGetValue(evtName, out var evt) || !evt.Destinations.Contains("moengage"))
+                throw new InvalidDataException(
+                    $"tracking plan: destinations.moengage.products_as_arrays lists '{evtName ?? "null"}', which is not an event routed to moengage");
+            if (!seen.Add(evtName))
+                throw new InvalidDataException(
+                    $"tracking plan: destinations.moengage.products_as_arrays lists '{evtName}' more than once");
+            // The map runs after the fan-out, so a map that keeps `products`
+            // and none of the arrays would drop every product without a word.
+            if (dest.Events.TryGetValue(evtName, out var map) && map.Properties?.ContainsKey(ProductArrays.ProductsKey) == true)
+                throw new InvalidDataException(
+                    $"tracking plan: destinations.moengage.events.{evtName}.properties lists 'products', which " +
+                    "products_as_arrays replaces before the rename; list the arrays to keep (product_ids, prices, …) instead");
+        }
+    }
+
+    /// <summary>
+    /// SPEC §12: the Amplitude-only shaping blocks. Each mistake here would
+    /// otherwise load clean and leave the shaping silently off for an event or
+    /// a remap, so all of them fail the plan load.
+    /// </summary>
+    private static void ValidateAmplitudeShaping(TrackingPlan plan, string destName, DestinationOverrides dest)
+    {
+        if (dest.NormalizeValues is null && dest.Items is null) return;
+        if (destName != "amplitude")
+            throw new InvalidDataException(
+                $"tracking plan: destinations.{destName}: normalize_values and items are only valid under amplitude");
+
+        foreach (var (key, rule) in dest.NormalizeValues ?? [])
+        {
+            if (rule is null)
+                throw new InvalidDataException($"tracking plan: destinations.amplitude.normalize_values.{key} must be an object");
+            rule.Validate($"destinations.amplitude.normalize_values.{key}");
+        }
+
+        if (dest.Items is not { } items) return;
+        // JSON null arrives as a null array, which the checks below read as empty.
+        items.SingleItemEvents ??= [];
+        items.MultiItemEvents ??= [];
+        items.ItemCategoryKeys ??= [];
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var evtName in items.SingleItemEvents.Concat(items.MultiItemEvents))
+        {
+            if (evtName is null || !plan.Events.TryGetValue(evtName, out var evt) || !evt.Destinations.Contains("amplitude"))
+                throw new InvalidDataException(
+                    $"tracking plan: destinations.amplitude.items lists '{evtName ?? "null"}', which is not an event routed to amplitude");
+            if (!seen.Add(evtName))
+                throw new InvalidDataException(
+                    $"tracking plan: destinations.amplitude.items lists '{evtName}' more than once");
+        }
+        if (items.ItemCategoryKeys.Length >= ItemsShaping.MaxCategoryLevels
+            || items.ItemCategoryKeys.Any(string.IsNullOrEmpty))
+        {
+            throw new InvalidDataException(
+                $"tracking plan: destinations.amplitude.items.item_category_keys takes at most " +
+                $"{ItemsShaping.MaxCategoryLevels - 1} non-empty property names (the product's category takes the next level)");
+        }
     }
 
     public static TrackingPlan Load(string path) => Parse(File.ReadAllText(path));
@@ -294,6 +372,18 @@ public sealed class DestinationOverrides
 {
     [JsonPropertyName("events")]
     public Dictionary<string, EventOverride> Events { get; set; } = [];
+
+    /// <summary>SPEC §12, `amplitude` only: per-property value normalization, keyed by canonical name.</summary>
+    [JsonPropertyName("normalize_values")]
+    public Dictionary<string, ValueNormalization>? NormalizeValues { get; set; }
+
+    /// <summary>SPEC §12, `amplitude` only: which events get an `items[]` array.</summary>
+    [JsonPropertyName("items")]
+    public ItemsShaping? Items { get; set; }
+
+    /// <summary>SPEC §12, `moengage` only: events whose `products` list reaches MoEngage as parallel arrays.</summary>
+    [JsonPropertyName("products_as_arrays")]
+    public string[]? ProductsAsArrays { get; set; }
 }
 
 public sealed class EventOverride

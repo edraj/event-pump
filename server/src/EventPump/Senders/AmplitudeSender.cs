@@ -193,7 +193,7 @@ public sealed class AmplitudeSender : IDestinationSender
             writer.WriteStartObject();
             foreach (var prop in canonical.EnumerateObject())
             {
-                if (itemsBuilt && AmplitudeItemsBuilder.IsLiftedKey(_items!, eventName, prop.Name, prop.Value)) continue;
+                if (itemsBuilt && AmplitudeItemsBuilder.IsLiftedKey(_items!, eventName, canonical, prop.Name, prop.Value)) continue;
                 if (AmplitudeValueNormalizer.NormalizeOrNull(_normalizeValues, prop.Name, prop.Value) is { } normalized)
                     writer.WriteString(prop.Name, normalized);
                 else

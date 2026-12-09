@@ -375,7 +375,8 @@
       // items lifts the listed events' product keys into an items[] array:
       // single_item_events carry one product as flat keys (product_id, price,
       // ...); multi_item_events carry a products: [{product_id, price, ...}]
-      // list of objects.
+      // list of objects, or, from older producers, parallel arrays
+      // (product_ids, prices, ...).
       // "normalize_values": {
       //   "category_name": { "case": "snake" },
       //   "brand_name":    { "case": "snake", "strip_suffix": "-[a-z0-9]{5}$" },

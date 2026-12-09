@@ -1313,18 +1313,21 @@ both are refused anywhere but under `amplitude`.
   `case`, an invalid regex and unknown keys.
 - `items` — `single_item_events` carry one product as flat keys (`product_id`,
   `price`, `quantity`, …); `multi_item_events` carry a `products` array of
-  objects (`[{product_id, price, …}, …]`). Each product becomes one entry of
-  `event_properties.items`, with GA4-style item keys (`item_id`, `item_brand`,
-  …) and `quantity` defaulting to 1. `item_category_keys` lists event-level
-  properties copied into every item as `item_category`, `item_category2`, … in
-  order (at most 4); the product's own `category_name` takes the next level.
-  Item values get the `normalize_values` rule of their canonical key
-  (`brand_name` on a product object as `brand_name`). A product without an id
-  is not an item, and an event with none gets no `items` key, so the flat
-  keys stay. When items are built, the keys they carry leave the top level
-  (on a multi-item event, only the `products` array itself), and EP owns
-  `items`: a producer's own copy is replaced, not duplicated. Listed events
-  must exist and route to `amplitude`.
+  objects (`[{product_id, price, …}, …]`). A multi-item event without a
+  `products` array falls back to the index-aligned arrays earlier producers
+  send (`product_ids[i]`, `prices[i]`, …, the names listed under MoEngage
+  below). Each product becomes one entry of `event_properties.items`, with
+  GA4-style item keys (`item_id`, `item_brand`, …) and `quantity` defaulting
+  to 1. `item_category_keys` lists event-level properties copied into every
+  item as `item_category`, `item_category2`, … in order (at most 4); the
+  product's own `category_name` takes the next level. Item values get the
+  `normalize_values` rule of their product key (`brand_name`, whether on a
+  product object or as `brand_names[i]`). A product without an id is not an
+  item, and an event with none gets no `items` key, so the flat keys stay.
+  When items are built, the keys they carry leave the top level (on a
+  multi-item event, the `products` array, or in the fallback only actual
+  arrays), and EP owns `items`: a producer's own copy is replaced, not
+  duplicated. Listed events must exist and route to `amplitude`.
 
 **MoEngage products as arrays (opt-in, per tenant).**
 `destinations.moengage.products_as_arrays` lists events whose `products` list

@@ -93,6 +93,15 @@ public class MoEngageProductsFanOutTests
     }
 
     [Fact]
+    public async Task Parallel_arrays_from_a_producer_that_predates_products_pass_unchanged()
+    {
+        var attributes = await MoEngageAttributes(Plan(), "cart_viewed", LegacyCartProps);
+
+        Assert.Equal(new[] { "p-1", "p-2" }, attributes.GetProperty("product_ids").EnumerateArray().Select(e => e.GetString()!));
+        Assert.Equal("", attributes.GetProperty("seller_names")[1].GetString());
+    }
+
+    [Fact]
     public async Task The_plans_rename_applies_to_the_arrays()
     {
         var plan = Plan("""

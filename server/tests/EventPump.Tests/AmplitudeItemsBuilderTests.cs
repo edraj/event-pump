@@ -322,6 +322,85 @@ public class AmplitudeItemsBuilderTests
         Assert.Equal("invalid", props.GetProperty("products").GetString());
     }
 
+    // Producers that predate `products` send index-aligned arrays instead.
+    internal const string LegacyCartProps = """
+        {
+          "journey_name": "shopping", "sub_journey_name": "cart",
+          "currency": "usd", "value": 440, "products_count": 2,
+          "product_ids": ["p-1", "p-2"],
+          "product_names": ["Acme Speaker", "Globex Lamp"],
+          "brand_names": ["acme-x7k2q", "globex-9qa1z"],
+          "seller_names": ["Northwind Traders", ""],
+          "category_names": ["Home Audio", "Lighting"],
+          "prices": [120, 200],
+          "quantities": [2, 1],
+          "links": ["https://shop.example.com/p/acme-speaker", "https://shop.example.com/p/globex-lamp"]
+        }
+        """;
+
+    [Fact]
+    public async Task Without_a_products_list_parallel_arrays_build_the_same_items()
+    {
+        var legacy = await AmplitudeProps(Plan(), "cart_viewed", LegacyCartProps);
+        var current = await AmplitudeProps(Plan(), "cart_viewed", CartProps);
+
+        foreach (var lifted in new[] { "product_ids", "product_names", "brand_names", "seller_names", "category_names", "prices", "quantities", "links" })
+            Assert.False(legacy.TryGetProperty(lifted, out _), lifted);
+        Assert.Equal(2, legacy.GetProperty("products_count").GetInt32());
+        // Same items either way, padded '' seller included (no item_seller on the second).
+        Assert.Equal(current.GetProperty("items").GetRawText(), legacy.GetProperty("items").GetRawText());
+    }
+
+    [Fact]
+    public async Task The_fallback_defaults_quantity_and_tolerates_short_arrays()
+    {
+        var items = (await AmplitudeProps(Plan(), "cart_viewed",
+            """{"product_ids":["p-1","p-2"],"prices":[100]}""")).GetProperty("items");
+
+        Assert.Equal(2, items.GetArrayLength());
+        Assert.Equal(100, items[0].GetProperty("price").GetInt32());
+        Assert.False(items[1].TryGetProperty("price", out _));
+        Assert.Equal(1, items[1].GetProperty("quantity").GetInt32());
+    }
+
+    [Fact]
+    public async Task The_fallback_skips_an_index_without_a_product_id()
+    {
+        var items = (await AmplitudeProps(Plan(), "cart_viewed",
+            """{"product_ids":["p-1",""],"prices":[100,200]}""")).GetProperty("items");
+
+        Assert.Equal("p-1", Assert.Single(items.EnumerateArray()).GetProperty("item_id").GetString());
+    }
+
+    [Fact]
+    public async Task In_the_fallback_without_product_ids_the_arrays_stay()
+    {
+        var props = await AmplitudeProps(Plan(), "cart_viewed", """{"prices":[100,200],"value":300}""");
+
+        Assert.False(props.TryGetProperty("items", out _));
+        Assert.Equal(2, props.GetProperty("prices").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task In_the_fallback_a_list_key_that_is_not_an_array_stays_at_the_top()
+    {
+        var props = await AmplitudeProps(Plan(), "cart_viewed", """{"product_ids":["p-1"],"brand_names":"acme,globex"}""");
+
+        Assert.Equal("acme,globex", props.GetProperty("brand_names").GetString());
+        Assert.False(props.GetProperty("items")[0].TryGetProperty("item_brand", out _));
+    }
+
+    [Fact]
+    public async Task A_products_list_wins_over_parallel_arrays_sent_alongside()
+    {
+        var props = await AmplitudeProps(Plan(), "cart_viewed",
+            """{"products":[{"product_id":"p-new"}],"product_ids":["p-old"]}""");
+
+        Assert.Equal("p-new", Assert.Single(props.GetProperty("items").EnumerateArray()).GetProperty("item_id").GetString());
+        Assert.False(props.TryGetProperty("products", out _));
+        Assert.Equal("p-old", props.GetProperty("product_ids")[0].GetString()); // not what the items carry
+    }
+
     [Fact]
     public async Task An_event_not_listed_gets_no_items()
     {

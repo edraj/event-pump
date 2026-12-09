@@ -142,7 +142,8 @@ public sealed class ItemsShaping
     [JsonPropertyName("single_item_events")]
     public string[] SingleItemEvents { get; set; } = [];
 
-    /// <summary>Events carrying a `products` list of objects (`[{product_id, price, …}, …]`).</summary>
+    /// <summary>Events carrying a `products` list of objects (`[{product_id, price, …}, …]`),
+    /// or, from earlier producers, parallel arrays (`product_ids[i]`, `prices[i]`, …).</summary>
     [JsonPropertyName("multi_item_events")]
     public string[] MultiItemEvents { get; set; } = [];
 

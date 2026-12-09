@@ -1,21 +1,21 @@
 namespace EventPump.Config;
 
 /// <summary>
-/// SPEC §12: `destinations.moengage.products_as_arrays`. The listed events'
-/// <c>products: [{product_id, price, …}, …]</c> list reaches MoEngage as
-/// parallel arrays (<c>product_ids</c>, <c>prices</c>, …). Off unless the
-/// tenant sets it: MoEngage takes arrays of objects once object attributes are
-/// enabled for the account, so this is for a tenant whose MoEngage segments
-/// and campaigns already read the parallel arrays.
+/// SPEC §12: the two shapes a multi-item event's products take. The canonical
+/// one is <c>products: [{product_id, price, …}, …]</c>; the other is parallel
+/// arrays (<c>product_ids</c>, <c>prices</c>, …), index i of each for product
+/// i. `destinations.moengage.products_as_arrays` turns the first into the
+/// second for MoEngage, and Amplitude's items[] reads the second from
+/// producers that predate <c>products</c>.
 /// </summary>
 public static class ProductArrays
 {
     public const string ProductsKey = "products";
 
     /// <summary>
-    /// The per-product keys that fan out, and the array each fills. Explicit
+    /// The product keys that have an array form, and its name. Explicit
     /// because <c>quantity</c> pluralizes irregularly; a product key not
-    /// listed here doesn't reach MoEngage.
+    /// listed here has no array form.
     /// </summary>
     public static readonly IReadOnlyDictionary<string, string> ArrayKeyOf =
         new Dictionary<string, string>(StringComparer.Ordinal)

@@ -1,5 +1,4 @@
 using System.Net;
-using System.Text;
 using System.Text.Json;
 using EventPump.Config;
 using EventPump.Senders;
@@ -9,10 +8,9 @@ using Xunit;
 namespace EventPump.Tests;
 
 /// <summary>
-/// End-to-end tests for <see cref="AmplitudeItemsBuilder"/>. Confirms the
-/// flat ecommerce payload Zain Mart's mobile emits is reshaped into the
-/// TSD <c>items[]</c> array on Amplitude only — MoEngage keeps the flat
-/// shape (the sender for it does not call the builder).
+/// SPEC §12 Amplitude shaping, end to end through the senders: a tenant's
+/// `destinations.amplitude.items` and `normalize_values` change the Amplitude
+/// payload only, and only when the tenant sets them.
 /// </summary>
 public class AmplitudeItemsBuilderTests
 {
@@ -57,512 +55,300 @@ public class AmplitudeItemsBuilderTests
         MetaPixelId = "px", MetaAccessToken = "meta-tok",
     };
 
-    private static TrackingPlan Plan() => TrackingPlan.Parse(
-        """
-        {
-          "events": {
-            "view_product": {
-              "origin": "client",
-              "destinations": ["amplitude", "moengage"],
-              "properties": [
-                "journey_name", "sub_journey_name", "page_type",
-                "country", "account_type", "language",
-                "product_id", "product_name", "brand_name", "brand_id",
-                "seller_name", "seller_id", "category_name", "category_id",
-                "color", "storage", "variant_name", "variant_key",
-                "price", "currency", "value", "in_stock", "is_favorite", "link"
-              ]
-            }
-          },
-          "destinations": {
-            "amplitude": {
-              "events": {
-                "view_product": {
-                  "name": "Product Viewed",
-                  "properties": {
-                    "journey_name": "journey_name",
-                    "sub_journey_name": "sub_journey_name",
-                    "page_type": "page_type",
-                    "country": "country_cd",
-                    "account_type": "account_type",
-                    "language": "language_cd",
-                    "product_id": "product_id",
-                    "product_name": "product_name",
-                    "brand_name": "brand_name",
-                    "brand_id": "brand_id",
-                    "seller_name": "seller_name",
-                    "seller_id": "seller_id",
-                    "category_name": "category_name",
-                    "category_id": "category_id",
-                    "color": "color",
-                    "storage": "storage",
-                    "variant_name": "variant_name",
-                    "variant_key": "variant_key",
-                    "price": "price",
-                    "currency": "currency",
-                    "value": "value",
-                    "in_stock": "in_stock",
-                    "is_favorite": "is_favorite",
-                    "link": "link"
-                  }
-                }
-              }
-            },
-            "moengage": {
-              "events": {
-                "view_product": {
-                  "name": "Product Viewed",
-                  "properties": {
-                    "journey_name": "journey_name",
-                    "product_id": "product_id",
-                    "product_name": "product_name",
-                    "brand_name": "brand_name",
-                    "price": "price",
-                    "currency": "currency"
-                  }
-                }
-              }
-            }
-          }
+    private const string Events = """
+        "events": {
+          "product_viewed": { "origin": "client", "destinations": ["amplitude", "moengage"] },
+          "cart_viewed":    { "origin": "client", "destinations": ["amplitude", "moengage"] },
+          "brand_viewed":   { "origin": "client", "destinations": ["amplitude", "moengage"] },
+          "tab_clicked":    { "origin": "client", "destinations": ["amplitude", "moengage"] }
         }
-        """);
+        """;
 
-    private const string FlatProps = """
+    private const string Shaping = """
+        "normalize_values": {
+          "category_name": { "case": "snake" },
+          "brand_name":    { "case": "snake", "strip_suffix": "-[a-z0-9]{5}$" },
+          "tab_name":      { "case": "lower", "map": { "profile": "account" } }
+        },
+        "items": {
+          "single_item_events": ["product_viewed"],
+          "multi_item_events": ["cart_viewed"],
+          "item_category_keys": ["journey_name", "sub_journey_name"]
+        }
+        """;
+
+    private static TrackingPlan Plan(string amplitudeBlock = Shaping) =>
+        TrackingPlan.Parse($$"""{ {{Events}}, "destinations": { "amplitude": { {{amplitudeBlock}} } } }""");
+
+    private static async Task<string> AmplitudeBody(TrackingPlan plan, string eventName, string propsJson)
+    {
+        var stub = new StubHandler();
+        await new AmplitudeSender(TenantFactory.From(Config(), plan), TenantFactory.TimeoutMs, handler: stub)
+            .SendAsync(Item("amplitude", eventName, propsJson), default);
+        return stub.Bodies[0];
+    }
+
+    private static async Task<JsonElement> AmplitudeProps(TrackingPlan plan, string eventName, string propsJson)
+    {
+        using var doc = JsonDocument.Parse(await AmplitudeBody(plan, eventName, propsJson));
+        return doc.RootElement.GetProperty("events")[0].GetProperty("event_properties").Clone();
+    }
+
+    private static async Task<JsonElement> MoEngageAttributes(TrackingPlan plan, string eventName, string propsJson)
+    {
+        var stub = new StubHandler();
+        await new MoEngageSender(TenantFactory.From(Config(), plan), TenantFactory.TimeoutMs, handler: stub)
+            .SendAsync(Item("moengage", eventName, propsJson), default);
+        using var doc = JsonDocument.Parse(stub.Bodies[0]);
+        return doc.RootElement.GetProperty("actions")[0].GetProperty("attributes").Clone();
+    }
+
+    private const string ProductProps = """
         {
-          "journey_name":"ecommerce",
-          "sub_journey_name":"product_details",
-          "page_type":"product_details_screen",
-          "country":"iq",
-          "account_type":"logged_in",
-          "language":"en",
-          "product_id":"b7362...",
-          "product_name":"honor-x5c-dual-sim-6-74-inch-...",
-          "brand_name":"honor-cj74x",
-          "brand_id":"brand-123",
-          "seller_name":"elryan-info",
-          "seller_id":"elryan",
-          "category_name":"mobiles-w510b",
-          "category_id":"cat-mob",
-          "color":"6uhXMxW",
-          "storage":"7b7287r",
-          "variant_name":"elryan#4-W3W0R-X5c-DS-4/64GB",
-          "variant_key":"vkey-1",
-          "price":319300,
-          "currency":"iqd",
-          "value":319300,
-          "in_stock":true,
-          "is_favorite":false,
-          "link":"https://uat.zainmart.com/..."
+          "journey_name": "shopping", "sub_journey_name": "product_details",
+          "product_id": "p-1001", "product_name": "Acme Speaker",
+          "brand_id": "b-7", "brand_name": "acme-x7k2q",
+          "seller_id": "s-3", "seller_name": "Northwind Traders",
+          "category_id": "c-9", "category_name": "Home Audio",
+          "variant_key": "vk-1", "color": "black",
+          "price": 120, "quantity": 3, "currency": "usd", "value": 360,
+          "in_stock": true, "link": "https://shop.example.com/p/acme-speaker"
         }
         """;
 
     [Fact]
-    public async Task Amplitude_lifts_flat_ecommerce_keys_into_items_array()
+    public async Task Without_shaping_Amplitude_gets_the_properties_as_sent()
     {
-        var stub = new StubHandler();
-        await new AmplitudeSender(TenantFactory.From(Config(), Plan()), TenantFactory.TimeoutMs, handler: stub).SendAsync(
-            Item("amplitude", "view_product", FlatProps), default);
+        var plan = TrackingPlan.Parse($$"""{ {{Events}} }""");
 
-        using var doc = JsonDocument.Parse(stub.Bodies[0]);
-        var evt = doc.RootElement.GetProperty("events")[0];
-        var props = evt.GetProperty("event_properties");
+        var brand = await AmplitudeProps(plan, "brand_viewed", """{"brand_name":"Coca-Cola","category_name":"Home & Garden"}""");
+        Assert.Equal("Coca-Cola", brand.GetProperty("brand_name").GetString());
+        Assert.Equal("Home & Garden", brand.GetProperty("category_name").GetString());
 
-        // The flat per-item keys are gone from the top level.
-        Assert.False(props.TryGetProperty("product_id", out _));
-        Assert.False(props.TryGetProperty("product_name", out _));
-        Assert.False(props.TryGetProperty("brand_name", out _));
-        Assert.False(props.TryGetProperty("color", out _));
-        Assert.False(props.TryGetProperty("storage", out _));
-        Assert.False(props.TryGetProperty("variant_key", out _));
-        Assert.False(props.TryGetProperty("price", out _));
+        var product = await AmplitudeProps(plan, "product_viewed", ProductProps);
+        Assert.False(product.TryGetProperty("items", out _));
+        Assert.Equal("p-1001", product.GetProperty("product_id").GetString());
+        Assert.Equal("acme-x7k2q", product.GetProperty("brand_name").GetString());
+    }
 
-        // Event-level fields remain at the top.
-        Assert.Equal("iqd", props.GetProperty("currency").GetString());
-        Assert.Equal(319300, props.GetProperty("value").GetInt32());
+    [Fact]
+    public async Task A_single_item_event_lifts_its_product_keys_into_one_item()
+    {
+        var props = await AmplitudeProps(Plan(), "product_viewed", ProductProps);
+
+        foreach (var lifted in new[] { "product_id", "product_name", "brand_name", "seller_name", "category_name", "price", "quantity", "color" })
+            Assert.False(props.TryGetProperty(lifted, out _), lifted);
+        Assert.Equal("usd", props.GetProperty("currency").GetString());
+        Assert.Equal(360, props.GetProperty("value").GetInt32());
         Assert.True(props.GetProperty("in_stock").GetBoolean());
-        Assert.False(props.GetProperty("is_favorite").GetBoolean());
+        Assert.Equal("https://shop.example.com/p/acme-speaker", props.GetProperty("link").GetString());
+        Assert.Equal("shopping", props.GetProperty("journey_name").GetString());
 
-        // items[] appears with the expected shape.
-        var items = props.GetProperty("items");
-        Assert.Equal(1, items.GetArrayLength());
-        var item0 = items[0];
-
-        Assert.Equal("ecommerce", item0.GetProperty("item_category").GetString());
-        Assert.Equal("product_details", item0.GetProperty("item_category2").GetString());
-
-        Assert.Equal("b7362...", item0.GetProperty("item_id").GetString());
-        Assert.Equal("honor-x5c-dual-sim-6-74-inch-...", item0.GetProperty("item_name").GetString());
-        // brand_name gets LowerSnakeStripSuffix via the normaliser -> "honor"
-        Assert.Equal("honor", item0.GetProperty("item_brand").GetString());
-        Assert.Equal("elryan_info", item0.GetProperty("item_seller").GetString()); // seller_name → LowerSnake, '-info' kept
-        Assert.Equal("mobiles_w510b", item0.GetProperty("item_category3").GetString()); // category_name snake-cased
-        Assert.Equal("vkey-1", item0.GetProperty("item_variant").GetString());
-        Assert.Equal("6uhXMxW", item0.GetProperty("item_color").GetString()); // not in normaliser allowlist
-        Assert.Equal("7b7287r", item0.GetProperty("item_storage").GetString());
-        Assert.Equal(319300, item0.GetProperty("price").GetInt32());
-        Assert.Equal(1, item0.GetProperty("quantity").GetInt32());
+        var item = Assert.Single(props.GetProperty("items").EnumerateArray());
+        Assert.Equal("shopping", item.GetProperty("item_category").GetString());
+        Assert.Equal("product_details", item.GetProperty("item_category2").GetString());
+        Assert.Equal("home_audio", item.GetProperty("item_category3").GetString());
+        Assert.Equal("p-1001", item.GetProperty("item_id").GetString());
+        Assert.Equal("Acme Speaker", item.GetProperty("item_name").GetString());
+        Assert.Equal("acme", item.GetProperty("item_brand").GetString());
+        Assert.Equal("Northwind Traders", item.GetProperty("item_seller").GetString()); // no rule for seller_name
+        Assert.Equal("vk-1", item.GetProperty("item_variant").GetString());
+        Assert.Equal("black", item.GetProperty("item_color").GetString());
+        Assert.Equal(120, item.GetProperty("price").GetInt32());
+        Assert.Equal(3, item.GetProperty("quantity").GetInt32());
     }
 
     [Fact]
-    public async Task MoEngage_keeps_flat_shape_no_items_array()
+    public async Task Without_item_category_keys_the_products_category_is_item_category()
     {
-        var stub = new StubHandler();
-        await new MoEngageSender(TenantFactory.From(Config(), Plan()), TenantFactory.TimeoutMs, handler: stub).SendAsync(
-            Item("moengage", "view_product", FlatProps), default);
-
-        using var doc = JsonDocument.Parse(stub.Bodies[0]);
-        var attrs = doc.RootElement.GetProperty("actions")[0].GetProperty("attributes");
-
-        // Flat keys survived; no items[] wrapping.
-        Assert.False(attrs.TryGetProperty("items", out _));
-        Assert.Equal("b7362...", attrs.GetProperty("product_id").GetString());
-        Assert.Equal("honor-cj74x", attrs.GetProperty("brand_name").GetString()); // raw suffix kept for MoEngage
-    }
-
-    [Fact]
-    public async Task Amplitude_non_items_event_keeps_flat_shape()
-    {
-        // `search` is not in the single-item event list — no items[] wrap.
-        var plan = TrackingPlan.Parse(
-            """
-            {
-              "events": {
-                "search": {
-                  "origin": "client",
-                  "destinations": ["amplitude"],
-                  "properties": ["search_term", "results_count"]
-                }
-              },
-              "destinations": {
-                "amplitude": {
-                  "events": {
-                    "search": {
-                      "name": "Products Searched",
-                      "properties": {
-                        "search_term": "search_term",
-                        "results_count": "results_count"
-                      }
-                    }
-                  }
-                }
-              }
-            }
+        var plan = Plan("""
+            "normalize_values": { "category_name": { "case": "snake" } },
+            "items": { "single_item_events": ["product_viewed"] }
             """);
-        var stub = new StubHandler();
-        await new AmplitudeSender(TenantFactory.From(Config(), plan), TenantFactory.TimeoutMs, handler: stub).SendAsync(
-            Item("amplitude", "search", """{"search_term":"honor","results_count":12}"""), default);
 
-        using var doc = JsonDocument.Parse(stub.Bodies[0]);
-        var props = doc.RootElement.GetProperty("events")[0].GetProperty("event_properties");
-        Assert.False(props.TryGetProperty("items", out _));
-        Assert.Equal("honor", props.GetProperty("search_term").GetString());
+        var item = (await AmplitudeProps(plan, "product_viewed", ProductProps)).GetProperty("items")[0];
+
+        Assert.Equal("home_audio", item.GetProperty("item_category").GetString());
+        Assert.False(item.TryGetProperty("item_category2", out _));
     }
 
-    private static TrackingPlan WishlistPlan() => TrackingPlan.Parse(
-        """
-        {
-          "events": {
-            "view_wishlist": {
-              "origin": "client",
-              "destinations": ["amplitude", "moengage"],
-              "properties": [
-                "journey_name", "sub_journey_name", "page_type",
-                "country", "account_type", "language",
-                "currency", "item_list_id", "item_list_name", "products_count",
-                "product_ids", "product_names",
-                "brand_ids", "brand_names",
-                "seller_ids", "seller_names",
-                "category_ids", "category_names",
-                "prices", "variant_keys", "links"
-              ]
-            }
-          },
-          "destinations": {
-            "amplitude": {
-              "events": {
-                "view_wishlist": {
-                  "name": "Wishlist Viewed",
-                  "properties": {
-                    "journey_name": "journey_name",
-                    "sub_journey_name": "sub_journey_name",
-                    "page_type": "page_type",
-                    "country": "country_cd",
-                    "account_type": "account_type",
-                    "language": "language_cd",
-                    "currency": "currency",
-                    "item_list_id": "item_list_id",
-                    "item_list_name": "item_list_name",
-                    "products_count": "products_count",
-                    "product_ids": "product_ids",
-                    "product_names": "product_names",
-                    "brand_ids": "brand_ids",
-                    "brand_names": "brand_names",
-                    "seller_ids": "seller_ids",
-                    "seller_names": "seller_names",
-                    "category_ids": "category_ids",
-                    "category_names": "category_names",
-                    "prices": "prices",
-                    "variant_keys": "variant_keys",
-                    "links": "links"
-                  }
-                }
-              }
-            },
-            "moengage": {
-              "events": {
-                "view_wishlist": {
-                  "name": "Wishlist Viewed",
-                  "properties": {
-                    "products_count": "products_count",
-                    "product_ids": "product_ids",
-                    "product_names": "product_names",
-                    "brand_names": "brand_names"
-                  }
-                }
-              }
-            }
-          }
-        }
-        """);
+    [Fact]
+    public async Task A_single_item_event_defaults_quantity_to_one_and_skips_blanks()
+    {
+        var item = (await AmplitudeProps(Plan(), "product_viewed",
+            """{"product_id":"p-1","seller_name":"","price":null,"brand_name":"acme-x7k2q"}""")).GetProperty("items")[0];
 
-    private const string WishlistProps = """
+        Assert.Equal(1, item.GetProperty("quantity").GetInt32());
+        Assert.False(item.TryGetProperty("item_seller", out _));
+        Assert.False(item.TryGetProperty("price", out _));
+        Assert.Equal("acme", item.GetProperty("item_brand").GetString());
+    }
+
+    [Fact]
+    public async Task Without_a_product_id_there_are_no_items_and_the_keys_stay()
+    {
+        var props = await AmplitudeProps(Plan(), "product_viewed", """{"brand_name":"acme-x7k2q","price":120}""");
+
+        Assert.False(props.TryGetProperty("items", out _));
+        Assert.Equal("acme", props.GetProperty("brand_name").GetString()); // still normalized
+        Assert.Equal(120, props.GetProperty("price").GetInt32());
+    }
+
+    [Fact]
+    public async Task A_plan_rename_does_not_hide_product_keys_from_the_items()
+    {
+        var plan = Plan($$"""
+            "events": {
+              "product_viewed": { "properties": { "product_id": "Product ID", "price": "Price", "currency": "Currency" } }
+            },
+            {{Shaping}}
+            """);
+
+        var props = await AmplitudeProps(plan, "product_viewed", ProductProps);
+
+        Assert.False(props.TryGetProperty("Product ID", out _));
+        Assert.False(props.TryGetProperty("Price", out _));
+        Assert.Equal("usd", props.GetProperty("Currency").GetString());
+        var item = props.GetProperty("items")[0];
+        Assert.Equal("p-1001", item.GetProperty("item_id").GetString());
+        Assert.Equal(120, item.GetProperty("price").GetInt32());
+    }
+
+    [Fact]
+    public async Task Built_items_replace_a_producers_own_items_key()
+    {
+        var body = await AmplitudeBody(Plan(), "product_viewed",
+            """{"product_id":"p-1","items":[{"item_id":"p-1","quantity":2}]}""");
+
+        using var doc = JsonDocument.Parse(body);
+        var props = doc.RootElement.GetProperty("events")[0].GetProperty("event_properties");
+        Assert.Equal(1, props.EnumerateObject().Count(p => p.Name == "items"));
+        Assert.Equal("p-1", props.GetProperty("items")[0].GetProperty("item_id").GetString());
+    }
+
+    [Fact]
+    public async Task A_producers_own_items_stay_when_nothing_is_built()
+    {
+        var props = await AmplitudeProps(Plan(), "product_viewed", """{"items":[{"item_id":"p-1","quantity":2}]}""");
+
+        Assert.Equal(2, Assert.Single(props.GetProperty("items").EnumerateArray()).GetProperty("quantity").GetInt32());
+    }
+
+    private const string CartProps = """
         {
-          "journey_name":"ecommerce",
-          "sub_journey_name":"wishlist",
-          "page_type":"wishlist_screen",
-          "country":"iq",
-          "account_type":"logged_in",
-          "language":"en",
-          "currency":"iqd",
-          "item_list_id":"wishlist",
-          "item_list_name":"Wishlist",
-          "products_count":2,
-          "product_ids":["sn-honor-x5c","sn-honor-x6c"],
-          "product_names":["honor-x5c-dual-sim","honor-x6c-dual-sim"],
-          "brand_ids":["honor","honor"],
-          "brand_names":["honor-cj74x","honor-cj74x"],
-          "seller_ids":["elryan",""],
-          "seller_names":["elryan-info",""],
-          "category_ids":["cat-mob","cat-mob"],
-          "category_names":["mobiles-w510b","mobiles-w510b"],
-          "prices":[319300,214250],
-          "variant_keys":["vkey-1",""],
-          "links":[
-            "https://uat.zainmart.com/products/honor-x5c-dual-sim/sellers/elryan/vkey-1",
-            "https://uat.zainmart.com/products/honor-x6c-dual-sim"
-          ]
+          "journey_name": "shopping", "sub_journey_name": "cart",
+          "currency": "usd", "value": 440, "products_count": 2,
+          "product_ids": ["p-1", "p-2"],
+          "product_names": ["Acme Speaker", "Globex Lamp"],
+          "brand_names": ["acme-x7k2q", "globex-9qa1z"],
+          "seller_names": ["Northwind Traders", ""],
+          "category_names": ["Home Audio", "Lighting"],
+          "prices": [120, 200],
+          "quantities": [2, 1],
+          "links": ["https://shop.example.com/p/acme-speaker", "https://shop.example.com/p/globex-lamp"]
         }
         """;
 
     [Fact]
-    public async Task Amplitude_zips_parallel_arrays_into_items_for_view_wishlist()
+    public async Task A_multi_item_event_zips_its_arrays_into_items()
     {
-        var stub = new StubHandler();
-        await new AmplitudeSender(TenantFactory.From(Config(), WishlistPlan()), TenantFactory.TimeoutMs, handler: stub).SendAsync(
-            Item("amplitude", "view_wishlist", WishlistProps), default);
+        var props = await AmplitudeProps(Plan(), "cart_viewed", CartProps);
 
-        using var doc = JsonDocument.Parse(stub.Bodies[0]);
-        var props = doc.RootElement.GetProperty("events")[0].GetProperty("event_properties");
-
-        // Parallel arrays are gone from the top level.
-        Assert.False(props.TryGetProperty("product_ids", out _));
-        Assert.False(props.TryGetProperty("product_names", out _));
-        Assert.False(props.TryGetProperty("brand_names", out _));
-        Assert.False(props.TryGetProperty("seller_names", out _));
-        Assert.False(props.TryGetProperty("category_names", out _));
-        Assert.False(props.TryGetProperty("prices", out _));
-        Assert.False(props.TryGetProperty("variant_keys", out _));
-        Assert.False(props.TryGetProperty("links", out _));
-
-        // Event-level fields (list attribution + currency + common block) stay at the top.
-        Assert.Equal("iqd", props.GetProperty("currency").GetString());
-        Assert.Equal("wishlist", props.GetProperty("item_list_id").GetString());
-        Assert.Equal("Wishlist", props.GetProperty("item_list_name").GetString());
+        foreach (var lifted in new[] { "product_ids", "product_names", "brand_names", "seller_names", "category_names", "prices", "quantities", "links" })
+            Assert.False(props.TryGetProperty(lifted, out _), lifted);
+        Assert.Equal(440, props.GetProperty("value").GetInt32());
         Assert.Equal(2, props.GetProperty("products_count").GetInt32());
-        Assert.Equal("iq", props.GetProperty("country_cd").GetString());
-        Assert.Equal("en", props.GetProperty("language_cd").GetString());
 
-        // items[] has one entry per index with the right item_ keys and values.
         var items = props.GetProperty("items");
         Assert.Equal(2, items.GetArrayLength());
-
-        var i0 = items[0];
-        Assert.Equal("ecommerce", i0.GetProperty("item_category").GetString());
-        Assert.Equal("wishlist", i0.GetProperty("item_category2").GetString());
-        Assert.Equal("sn-honor-x5c", i0.GetProperty("item_id").GetString());
-        Assert.Equal("honor-x5c-dual-sim", i0.GetProperty("item_name").GetString());
-        // brand_names[i] flows through LowerSnakeStripSuffix via "brand_name".
-        Assert.Equal("honor", i0.GetProperty("item_brand").GetString());
-        // seller_names[i] flows through LowerSnake via "seller_name" — '-info' kept.
-        Assert.Equal("elryan_info", i0.GetProperty("item_seller").GetString());
-        // category_names[i] snake-cased via "category_name".
-        Assert.Equal("mobiles_w510b", i0.GetProperty("item_category3").GetString());
-        Assert.Equal(319300, i0.GetProperty("price").GetInt32());
-        Assert.Equal("vkey-1", i0.GetProperty("item_variant").GetString());
-        Assert.Equal(
-            "https://uat.zainmart.com/products/honor-x5c-dual-sim/sellers/elryan/vkey-1",
-            i0.GetProperty("item_link").GetString());
-        Assert.Equal(1, i0.GetProperty("quantity").GetInt32());
-
-        var i1 = items[1];
-        Assert.Equal("sn-honor-x6c", i1.GetProperty("item_id").GetString());
-        Assert.Equal("honor", i1.GetProperty("item_brand").GetString());
-        Assert.Equal(214250, i1.GetProperty("price").GetInt32());
-        // Empty seller / variant slots drop their keys rather than write ''.
-        Assert.False(i1.TryGetProperty("item_seller", out _));
-        Assert.False(i1.TryGetProperty("item_seller_id", out _));
-        Assert.False(i1.TryGetProperty("item_variant", out _));
-    }
-
-    [Fact]
-    public async Task MoEngage_view_wishlist_keeps_parallel_arrays_no_items()
-    {
-        var stub = new StubHandler();
-        await new MoEngageSender(TenantFactory.From(Config(), WishlistPlan()), TenantFactory.TimeoutMs, handler: stub).SendAsync(
-            Item("moengage", "view_wishlist", WishlistProps), default);
-
-        using var doc = JsonDocument.Parse(stub.Bodies[0]);
-        var attrs = doc.RootElement.GetProperty("actions")[0].GetProperty("attributes");
-
-        Assert.False(attrs.TryGetProperty("items", out _));
-        Assert.Equal(2, attrs.GetProperty("product_ids").GetArrayLength());
-        // Raw suffix kept for MoEngage — no Amplitude-only normaliser runs here.
-        Assert.Equal("honor-cj74x", attrs.GetProperty("brand_names")[0].GetString());
-    }
-
-    private static TrackingPlan CartPlan() => TrackingPlan.Parse(
-        """
-        {
-          "events": {
-            "view_cart": {
-              "origin": "client",
-              "destinations": ["amplitude"],
-              "properties": [
-                "journey_name", "sub_journey_name", "page_type",
-                "country", "account_type", "language",
-                "currency", "value", "item_list_id", "item_list_name", "products_count",
-                "product_ids", "product_names",
-                "brand_ids", "brand_names",
-                "prices", "quantities", "variant_keys"
-              ]
-            }
-          },
-          "destinations": {
-            "amplitude": {
-              "events": {
-                "view_cart": {
-                  "name": "Cart Viewed",
-                  "properties": {
-                    "journey_name": "journey_name",
-                    "sub_journey_name": "sub_journey_name",
-                    "page_type": "page_type",
-                    "country": "country_cd",
-                    "account_type": "account_type",
-                    "language": "language_cd",
-                    "currency": "currency",
-                    "value": "value",
-                    "item_list_id": "item_list_id",
-                    "item_list_name": "item_list_name",
-                    "products_count": "products_count",
-                    "product_ids": "product_ids",
-                    "product_names": "product_names",
-                    "brand_ids": "brand_ids",
-                    "brand_names": "brand_names",
-                    "prices": "prices",
-                    "quantities": "quantities",
-                    "variant_keys": "variant_keys"
-                  }
-                }
-              }
-            }
-          }
-        }
-        """);
-
-    [Fact]
-    public async Task Amplitude_view_cart_zips_quantities_into_items_quantity()
-    {
-        // Two cart lines with different quantities — the per-item quantity from
-        // the `quantities` column wins over the default-to-1 fallback.
-        const string props = """
-            {
-              "journey_name":"ecommerce","sub_journey_name":"cart","page_type":"cart_screen",
-              "country":"iq","account_type":"logged_in","language":"en",
-              "currency":"iqd","value":490000,
-              "item_list_id":"cart","item_list_name":"Cart","products_count":2,
-              "product_ids":["sn-a","sn-b"],
-              "product_names":["slug-a","slug-b"],
-              "brand_ids":["brand-a","brand-b"],
-              "brand_names":["honor-cj74x","samsung-ab12x"],
-              "prices":[170000,80000],
-              "quantities":[2,1],
-              "variant_keys":["vk-a","vk-b"]
-            }
-            """;
-        var stub = new StubHandler();
-        await new AmplitudeSender(TenantFactory.From(Config(), CartPlan()), TenantFactory.TimeoutMs, handler: stub).SendAsync(
-            Item("amplitude", "view_cart", props), default);
-
-        using var doc = JsonDocument.Parse(stub.Bodies[0]);
-        var ep = doc.RootElement.GetProperty("events")[0].GetProperty("event_properties");
-
-        // Cart-level fields stay at the top.
-        Assert.Equal(490000, ep.GetProperty("value").GetInt32());
-        Assert.Equal("cart", ep.GetProperty("item_list_id").GetString());
-
-        var items = ep.GetProperty("items");
-        Assert.Equal(2, items.GetArrayLength());
-
-        // Per-item quantities carry through, not the default.
+        Assert.Equal("shopping", items[0].GetProperty("item_category").GetString());
+        Assert.Equal("cart", items[0].GetProperty("item_category2").GetString());
+        Assert.Equal("home_audio", items[0].GetProperty("item_category3").GetString());
+        Assert.Equal("p-1", items[0].GetProperty("item_id").GetString());
+        Assert.Equal("acme", items[0].GetProperty("item_brand").GetString());
+        Assert.Equal("Northwind Traders", items[0].GetProperty("item_seller").GetString());
         Assert.Equal(2, items[0].GetProperty("quantity").GetInt32());
+        Assert.Equal("https://shop.example.com/p/acme-speaker", items[0].GetProperty("item_link").GetString());
+        Assert.Equal("globex", items[1].GetProperty("item_brand").GetString());
+        Assert.Equal(200, items[1].GetProperty("price").GetInt32());
         Assert.Equal(1, items[1].GetProperty("quantity").GetInt32());
-        Assert.Equal(170000, items[0].GetProperty("price").GetInt32());
-        // Suffix strip still runs via brand_name normaliser rule.
-        Assert.Equal("honor", items[0].GetProperty("item_brand").GetString());
-        Assert.Equal("samsung", items[1].GetProperty("item_brand").GetString());
+        Assert.False(items[1].TryGetProperty("item_seller", out _)); // padded slot
     }
 
     [Fact]
-    public async Task Amplitude_view_wishlist_still_defaults_quantity_when_no_quantities_column()
+    public async Task A_multi_item_event_defaults_quantity_and_tolerates_short_arrays()
     {
-        // view_wishlist carries no `quantities` column — each item still gets
-        // the quantity:1 default.
-        var stub = new StubHandler();
-        await new AmplitudeSender(TenantFactory.From(Config(), WishlistPlan()), TenantFactory.TimeoutMs, handler: stub).SendAsync(
-            Item("amplitude", "view_wishlist", WishlistProps), default);
-        using var doc = JsonDocument.Parse(stub.Bodies[0]);
-        var items = doc.RootElement.GetProperty("events")[0].GetProperty("event_properties").GetProperty("items");
+        var items = (await AmplitudeProps(Plan(), "cart_viewed",
+            """{"product_ids":["p-1","p-2"],"prices":[100]}""")).GetProperty("items");
+
+        Assert.Equal(2, items.GetArrayLength());
+        Assert.Equal(100, items[0].GetProperty("price").GetInt32());
+        Assert.False(items[1].TryGetProperty("price", out _));
         Assert.Equal(1, items[0].GetProperty("quantity").GetInt32());
         Assert.Equal(1, items[1].GetProperty("quantity").GetInt32());
     }
 
     [Fact]
-    public async Task Amplitude_view_wishlist_tolerates_misaligned_array_lengths()
+    public async Task A_multi_item_entry_without_a_product_id_is_skipped()
     {
-        // Producer sends a shorter prices array. The longer arrays still produce
-        // items[] entries; the shorter one just drops its field past its length.
-        const string props = """
-            {
-              "journey_name":"ecommerce",
-              "sub_journey_name":"wishlist",
-              "page_type":"wishlist_screen",
-              "country":"iq","account_type":"not_logged_in","language":"en",
-              "currency":"iqd","item_list_id":"wishlist","item_list_name":"Wishlist",
-              "products_count":2,
-              "product_ids":["a","b"],
-              "product_names":["slug-a","slug-b"],
-              "prices":[100]
-            }
-            """;
-        var stub = new StubHandler();
-        await new AmplitudeSender(TenantFactory.From(Config(), WishlistPlan()), TenantFactory.TimeoutMs, handler: stub).SendAsync(
-            Item("amplitude", "view_wishlist", props), default);
+        var items = (await AmplitudeProps(Plan(), "cart_viewed",
+            """{"product_ids":["p-1",""],"prices":[100,200]}""")).GetProperty("items");
 
-        using var doc = JsonDocument.Parse(stub.Bodies[0]);
-        var items = doc.RootElement.GetProperty("events")[0].GetProperty("event_properties").GetProperty("items");
-        Assert.Equal(2, items.GetArrayLength());
-        Assert.Equal(100, items[0].GetProperty("price").GetInt32());
-        Assert.False(items[1].TryGetProperty("price", out _));
-        Assert.Equal("b", items[1].GetProperty("item_id").GetString());
+        Assert.Equal("p-1", Assert.Single(items.EnumerateArray()).GetProperty("item_id").GetString());
+    }
+
+    [Fact]
+    public async Task Without_product_ids_there_are_no_items_and_the_arrays_stay()
+    {
+        var props = await AmplitudeProps(Plan(), "cart_viewed", """{"prices":[100,200],"value":300}""");
+
+        Assert.False(props.TryGetProperty("items", out _));
+        Assert.Equal(2, props.GetProperty("prices").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task A_list_key_that_is_not_an_array_stays_at_the_top()
+    {
+        var props = await AmplitudeProps(Plan(), "cart_viewed", """{"product_ids":["p-1"],"brand_names":"acme,globex"}""");
+
+        Assert.Equal("acme,globex", props.GetProperty("brand_names").GetString());
+        Assert.False(props.GetProperty("items")[0].TryGetProperty("item_brand", out _));
+    }
+
+    [Fact]
+    public async Task An_event_not_listed_gets_no_items()
+    {
+        var props = await AmplitudeProps(Plan(), "brand_viewed", """{"product_id":"p-1","brand_name":"acme-x7k2q"}""");
+
+        Assert.False(props.TryGetProperty("items", out _));
+        Assert.Equal("p-1", props.GetProperty("product_id").GetString());
+    }
+
+    [Fact]
+    public async Task Amplitude_normalizes_while_MoEngage_keeps_the_label()
+    {
+        const string brand = """{"brand_name":"acme-x7k2q","category_name":"Home Security","brand_id":"b-7"}""";
+        var amplitude = await AmplitudeProps(Plan(), "brand_viewed", brand);
+        var moengage = await MoEngageAttributes(Plan(), "brand_viewed", brand);
+
+        Assert.Equal("acme", amplitude.GetProperty("brand_name").GetString());
+        Assert.Equal("home_security", amplitude.GetProperty("category_name").GetString());
+        Assert.Equal("b-7", amplitude.GetProperty("brand_id").GetString()); // no rule
+        Assert.Equal("acme-x7k2q", moengage.GetProperty("brand_name").GetString());
+        Assert.Equal("Home Security", moengage.GetProperty("category_name").GetString());
+
+        Assert.Equal("account", (await AmplitudeProps(Plan(), "tab_clicked", """{"tab_name":"Profile"}"""))
+            .GetProperty("tab_name").GetString());
+        Assert.Equal("Profile", (await MoEngageAttributes(Plan(), "tab_clicked", """{"tab_name":"Profile"}"""))
+            .GetProperty("tab_name").GetString());
+    }
+
+    [Fact]
+    public async Task MoEngage_keeps_the_flat_product_shape()
+    {
+        var attributes = await MoEngageAttributes(Plan(), "product_viewed", ProductProps);
+
+        Assert.False(attributes.TryGetProperty("items", out _));
+        Assert.Equal("p-1001", attributes.GetProperty("product_id").GetString());
     }
 }

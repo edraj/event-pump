@@ -1,60 +1,32 @@
+using System.Buffers;
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
+using EventPump.Config;
 
 namespace EventPump.Senders;
 
 /// <summary>
-/// Reshapes an ecommerce event's flat property bag into the TSD-standard
-/// <c>items[]</c> array shape on the way out to Amplitude only. Mobile
-/// continues to emit flat keys (<c>product_id</c>, <c>brand_name</c>, …)
-/// for single-item events and flat parallel arrays (<c>product_ids</c>,
-/// <c>brand_names</c>, …) for multi-item list events; AmplitudeSender
-/// calls this helper to lift those into a nested <c>items[]</c> array
-/// with GA4-style <c>item_*</c> keys, and the flat keys are dropped from
-/// the top-level payload. MoEngage / Adjust / GA4 still see the flat
-/// shape — they do not go through this path.
+/// SPEC §12: builds Amplitude's <c>items[]</c> for the events a tenant lists
+/// in <c>destinations.amplitude.items</c>, from the event's canonical
+/// properties. A single-item event carries one product as flat keys
+/// (<c>product_id</c>, <c>price</c>, …); a multi-item event carries
+/// index-aligned arrays (<c>product_ids[i]</c>, <c>prices[i]</c>, …), and each
+/// index becomes one item. Item keys follow GA4's item schema, with
+/// <c>item_*</c> names for the fields it has none for. Only the Amplitude
+/// payload changes: the other destinations get the properties as sent, and GA4
+/// builds its own items[] (<see cref="Ga4EcommerceTransform"/>).
 /// </summary>
 public static class AmplitudeItemsBuilder
 {
-    /// <summary>
-    /// Canonical event names (as emitted by the mobile app) that carry
-    /// one ecommerce product and should be reshaped into items[].
-    /// </summary>
-    private static readonly HashSet<string> SingleItemEvents = new(StringComparer.Ordinal)
-    {
-        "view_product",
-        "select_product",
-        "add_to_cart",
-        "remove_from_cart",
-        "add_to_wishlist",
-        "remove_from_wishlist",
-        "increment_cart_item",
-        "decrement_cart_item",
-    };
+    // The product's own category. Its item key is the first item_category
+    // level the tenant's item_category_keys leave free.
+    private const string CategoryName = "category_name";
 
     /// <summary>
-    /// Canonical event names that carry an index-aligned list of products as
-    /// parallel scalar arrays (<c>product_ids[i]</c>, <c>brand_names[i]</c>,
-    /// …). Each index becomes one entry in the Amplitude <c>items[]</c>
-    /// array.
-    /// </summary>
-    private static readonly HashSet<string> MultiItemEvents = new(StringComparer.Ordinal)
-    {
-        "view_wishlist",
-        "view_cart",
-        "start_checkout",
-        "choose_shipping_address",
-        "choose_payment_method",
-        "attempt_payment",
-        "place_order",
-    };
-
-    /// <summary>
-    /// Flat canonical property keys (single-item path) and the item_ key
-    /// they become inside <c>items[0]</c>. Keys not listed here stay at
-    /// the top level of the Amplitude payload (<c>currency</c>,
-    /// <c>value</c>, <c>item_list_id</c>, <c>item_list_name</c>,
-    /// <c>link</c>, <c>in_stock</c>, <c>is_favorite</c>, and the common-
-    /// block keys).
+    /// Single-item path: flat canonical keys and the item key each becomes.
+    /// Everything else (<c>currency</c>, <c>value</c>, <c>item_list_id</c>, …)
+    /// stays at the top level.
     /// </summary>
     private static readonly Dictionary<string, string> FlatToItemKey = new(StringComparer.Ordinal)
     {
@@ -66,8 +38,9 @@ public static class AmplitudeItemsBuilder
         ["seller_id"] = "item_seller_id",
         ["seller_name"] = "item_seller",
         ["category_id"] = "item_category_id",
-        ["category_name"] = "item_category3",
+        [CategoryName] = "item_category",
         ["price"] = "price",
+        ["quantity"] = "quantity",
         ["variant_key"] = "item_variant",
         ["variant_name"] = "item_variant_name",
         ["color"] = "item_color",
@@ -75,12 +48,11 @@ public static class AmplitudeItemsBuilder
     };
 
     /// <summary>
-    /// Parallel-array property keys (multi-item path), the singular
-    /// canonical key used to pick up the right normaliser rule for each
-    /// element (<c>brand_names[i]</c> normalises as <c>brand_name</c>),
-    /// and the item_ key they become inside every <c>items[i]</c>.
+    /// Multi-item path: array keys, the singular canonical key whose
+    /// normalization rule applies to each element (<c>brand_names[i]</c> is
+    /// normalized as <c>brand_name</c>), and the item key it becomes.
     /// </summary>
-    private static readonly Dictionary<string, (string SingularKey, string ItemKey)> ArrayFlatToItemKey =
+    private static readonly Dictionary<string, (string SingularKey, string ItemKey)> ArrayToItemKey =
         new(StringComparer.Ordinal)
         {
             ["product_ids"] = ("product_id", "item_id"),
@@ -90,7 +62,7 @@ public static class AmplitudeItemsBuilder
             ["seller_ids"] = ("seller_id", "item_seller_id"),
             ["seller_names"] = ("seller_name", "item_seller"),
             ["category_ids"] = ("category_id", "item_category_id"),
-            ["category_names"] = ("category_name", "item_category3"),
+            ["category_names"] = (CategoryName, "item_category"),
             ["prices"] = ("price", "price"),
             ["quantities"] = ("quantity", "quantity"),
             ["variant_keys"] = ("variant_key", "item_variant"),
@@ -100,143 +72,128 @@ public static class AmplitudeItemsBuilder
             ["links"] = ("link", "item_link"),
         };
 
-    public static bool AppliesTo(string canonicalEventName) =>
-        SingleItemEvents.Contains(canonicalEventName)
-        || MultiItemEvents.Contains(canonicalEventName);
+    /// <summary>
+    /// The <c>items</c> array as JSON text, or null when the event isn't
+    /// listed or names no product: a product without an id is not one
+    /// Amplitude should count.
+    /// </summary>
+    public static string? BuildItemsJson(
+        ItemsShaping shaping, IReadOnlyDictionary<string, ValueNormalization>? rules,
+        string canonicalEventName, JsonElement canonicalProps)
+    {
+        if (canonicalProps.ValueKind != JsonValueKind.Object) return null;
+        var single = Array.IndexOf(shaping.SingleItemEvents, canonicalEventName) >= 0;
+        if (!single && Array.IndexOf(shaping.MultiItemEvents, canonicalEventName) < 0) return null;
+
+        var buffer = new ArrayBufferWriter<byte>();
+        int count;
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartArray();
+            count = single
+                ? WriteSingleItem(writer, shaping, rules, canonicalProps)
+                : WriteZippedItems(writer, shaping, rules, canonicalProps);
+            writer.WriteEndArray();
+        }
+        return count == 0 ? null : Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
 
     /// <summary>
-    /// True when the top-level key should be stripped from the Amplitude
-    /// event_properties — because its contents are being lifted into
-    /// items[] by one of the builder paths. Picks the right lookup table
-    /// based on whether the event is single-item or multi-item.
+    /// True when a built items[] carries this top-level key's contents, so the
+    /// key is dropped from the top level. On a multi-item event only an array
+    /// is lifted: any other value under an array key is left where it is.
     /// </summary>
-    public static bool IsItemKey(string canonicalEventName, string canonicalKey)
+    public static bool IsLiftedKey(ItemsShaping shaping, string canonicalEventName, string canonicalKey, JsonElement value)
     {
-        if (SingleItemEvents.Contains(canonicalEventName))
+        if (Array.IndexOf(shaping.SingleItemEvents, canonicalEventName) >= 0)
             return FlatToItemKey.ContainsKey(canonicalKey);
-        if (MultiItemEvents.Contains(canonicalEventName))
-            return ArrayFlatToItemKey.ContainsKey(canonicalKey);
-        return false;
+        return Array.IndexOf(shaping.MultiItemEvents, canonicalEventName) >= 0
+               && value.ValueKind == JsonValueKind.Array
+               && ArrayToItemKey.ContainsKey(canonicalKey);
     }
 
-    /// <summary>
-    /// Writes an <c>items</c> array for Amplitude. For a single-item event
-    /// the array holds one object built from the flat keys; for a multi-
-    /// item event it holds one object per index of the parallel arrays
-    /// (<c>product_ids[i]</c>, <c>brand_names[i]</c>, …). Each item
-    /// carries <c>item_category</c> = journey_name and
-    /// <c>item_category2</c> = sub_journey_name per TSD, so Amplitude
-    /// dashboards can segment catalog by funnel without reading the
-    /// event-level block. Values pass through
-    /// <see cref="AmplitudeValueNormalizer"/> with the singular canonical
-    /// key so the stable-key contract (brand_name suffix strip, …) still
-    /// applies inside items[].
-    /// </summary>
-    public static void WriteItemsArray(Utf8JsonWriter writer, string canonicalEventName, JsonElement eventProperties)
+    private static int WriteSingleItem(
+        Utf8JsonWriter writer, ItemsShaping shaping, IReadOnlyDictionary<string, ValueNormalization>? rules,
+        JsonElement props)
     {
-        var (journeyName, subJourneyName) = ReadJourney(eventProperties);
+        if (!props.TryGetProperty("product_id", out var productId) || !HasIdentity(productId)) return 0;
 
-        writer.WritePropertyName("items");
-        writer.WriteStartArray();
-
-        if (SingleItemEvents.Contains(canonicalEventName))
-        {
-            WriteSingleItem(writer, eventProperties, journeyName, subJourneyName);
-        }
-        else if (MultiItemEvents.Contains(canonicalEventName))
-        {
-            WriteZippedItems(writer, eventProperties, journeyName, subJourneyName);
-        }
-
-        writer.WriteEndArray();
-    }
-
-    private static (string? Journey, string? SubJourney) ReadJourney(JsonElement eventProperties)
-    {
-        if (eventProperties.ValueKind != JsonValueKind.Object) return (null, null);
-        string? journey = null;
-        string? subJourney = null;
-        if (eventProperties.TryGetProperty("journey_name", out var j) && j.ValueKind == JsonValueKind.String)
-            journey = j.GetString();
-        if (eventProperties.TryGetProperty("sub_journey_name", out var sj) && sj.ValueKind == JsonValueKind.String)
-            subJourney = sj.GetString();
-        return (journey, subJourney);
-    }
-
-    private static void WriteSingleItem(
-        Utf8JsonWriter writer, JsonElement eventProperties, string? journeyName, string? subJourneyName)
-    {
         writer.WriteStartObject();
-        if (journeyName is not null) writer.WriteString("item_category", journeyName);
-        if (subJourneyName is not null) writer.WriteString("item_category2", subJourneyName);
-
-        if (eventProperties.ValueKind == JsonValueKind.Object)
+        WriteCategories(writer, shaping, rules, props);
+        var wroteQuantity = false;
+        foreach (var prop in props.EnumerateObject())
         {
-            foreach (var prop in eventProperties.EnumerateObject())
-            {
-                if (!FlatToItemKey.TryGetValue(prop.Name, out var itemKey)) continue;
-                WriteItemField(writer, prop.Name, itemKey, prop.Value);
-            }
+            if (!FlatToItemKey.TryGetValue(prop.Name, out var itemKey) || IsEmpty(prop.Value)) continue;
+            WriteItemField(writer, rules, prop.Name, ItemKey(shaping, prop.Name, itemKey), prop.Value);
+            wroteQuantity |= prop.Name == "quantity";
         }
-
-        // Single-item events default quantity to 1 (view/select/add-one).
-        // increment / decrement events emit the delta on their own key at
-        // the top level if present; the item still represents one product.
-        writer.WriteNumber("quantity", 1);
+        // One of the product unless the producer said how many.
+        if (!wroteQuantity) writer.WriteNumber("quantity", 1);
         writer.WriteEndObject();
+        return 1;
     }
 
-    private static void WriteZippedItems(
-        Utf8JsonWriter writer, JsonElement eventProperties, string? journeyName, string? subJourneyName)
+    private static int WriteZippedItems(
+        Utf8JsonWriter writer, ItemsShaping shaping, IReadOnlyDictionary<string, ValueNormalization>? rules,
+        JsonElement props)
     {
-        // Gather every parallel array the event carries, each with the
-        // singular canonical key (so the value normaliser rule fires) and
-        // the item_ key it writes under. Mobile builds the arrays in one
-        // loop so lengths match, but take the max defensively — a producer
-        // with shorter arrays just gets missing fields past that length,
-        // not a crash.
+        // Every array the event carries, read index by index. A shorter array
+        // just leaves its field off the items past its end.
         var columns = new List<(string SingularKey, string ItemKey, JsonElement[] Elements)>();
-        var itemCount = 0;
-        if (eventProperties.ValueKind == JsonValueKind.Object)
+        JsonElement[] productIds = [];
+        foreach (var prop in props.EnumerateObject())
         {
-            foreach (var prop in eventProperties.EnumerateObject())
-            {
-                if (!ArrayFlatToItemKey.TryGetValue(prop.Name, out var entry)) continue;
-                if (prop.Value.ValueKind != JsonValueKind.Array) continue;
-                var elements = prop.Value.EnumerateArray().ToArray();
-                columns.Add((entry.SingularKey, entry.ItemKey, elements));
-                if (elements.Length > itemCount) itemCount = elements.Length;
-            }
+            if (!ArrayToItemKey.TryGetValue(prop.Name, out var entry) || prop.Value.ValueKind != JsonValueKind.Array)
+                continue;
+            var elements = prop.Value.EnumerateArray().ToArray();
+            columns.Add((entry.SingularKey, ItemKey(shaping, entry.SingularKey, entry.ItemKey), elements));
+            if (prop.Name == "product_ids") productIds = elements;
         }
 
-        for (var i = 0; i < itemCount; i++)
+        var count = 0;
+        for (var i = 0; i < productIds.Length; i++)
         {
+            if (!HasIdentity(productIds[i])) continue;
             writer.WriteStartObject();
-            if (journeyName is not null) writer.WriteString("item_category", journeyName);
-            if (subJourneyName is not null) writer.WriteString("item_category2", subJourneyName);
-
+            WriteCategories(writer, shaping, rules, props);
             var wroteQuantity = false;
             foreach (var (singularKey, itemKey, elements) in columns)
             {
-                if (i >= elements.Length) continue;
-                var element = elements[i];
-                if (IsEmpty(element)) continue;
-                WriteItemField(writer, singularKey, itemKey, element);
-                if (itemKey == "quantity") wroteQuantity = true;
+                if (i >= elements.Length || IsEmpty(elements[i])) continue;
+                WriteItemField(writer, rules, singularKey, itemKey, elements[i]);
+                wroteQuantity |= singularKey == "quantity";
             }
-
-            // Default quantity to 1 for list events (view_wishlist) that never
-            // emit a quantities column. view_cart carries the real per-item
-            // quantity through the quantities array.
             if (!wroteQuantity) writer.WriteNumber("quantity", 1);
             writer.WriteEndObject();
+            count++;
+        }
+        return count;
+    }
+
+    // item_category, item_category2, … from the tenant's event-level keys.
+    private static void WriteCategories(
+        Utf8JsonWriter writer, ItemsShaping shaping, IReadOnlyDictionary<string, ValueNormalization>? rules,
+        JsonElement props)
+    {
+        for (var level = 0; level < shaping.ItemCategoryKeys.Length; level++)
+        {
+            var key = shaping.ItemCategoryKeys[level];
+            if (props.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String && !IsEmpty(value))
+                WriteItemField(writer, rules, key, CategoryLevel(level + 1), value);
         }
     }
 
-    private static void WriteItemField(Utf8JsonWriter writer, string canonicalKey, string itemKey, JsonElement value)
+    private static string ItemKey(ItemsShaping shaping, string canonicalKey, string itemKey) =>
+        canonicalKey == CategoryName ? CategoryLevel(shaping.ItemCategoryKeys.Length + 1) : itemKey;
+
+    private static string CategoryLevel(int level) =>
+        level == 1 ? "item_category" : "item_category" + level.ToString(CultureInfo.InvariantCulture);
+
+    private static void WriteItemField(
+        Utf8JsonWriter writer, IReadOnlyDictionary<string, ValueNormalization>? rules,
+        string canonicalKey, string itemKey, JsonElement value)
     {
-        var normalized = AmplitudeValueNormalizer.NormalizeOrNull(canonicalKey, value);
-        if (normalized is not null)
+        if (AmplitudeValueNormalizer.NormalizeOrNull(rules, canonicalKey, value) is { } normalized)
         {
             writer.WriteString(itemKey, normalized);
         }
@@ -247,9 +204,12 @@ public static class AmplitudeItemsBuilder
         }
     }
 
-    // Mobile pre-fills missing slots in parallel arrays with '' (and nullable
-    // prices with JSON null) so the arrays stay length-aligned — those slots
-    // should contribute no field to their items[] entry rather than a blank.
+    private static bool HasIdentity(JsonElement id) =>
+        id.ValueKind == JsonValueKind.Number
+        || (id.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(id.GetString()));
+
+    // Producers pad parallel arrays with '' (and null prices) to keep them
+    // aligned; a blank contributes no field rather than an empty one.
     private static bool IsEmpty(JsonElement element) =>
         element.ValueKind == JsonValueKind.Null
         || (element.ValueKind == JsonValueKind.String && string.IsNullOrEmpty(element.GetString()));

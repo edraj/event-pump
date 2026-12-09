@@ -1294,6 +1294,37 @@ supply:
   every payload, so short ids survive. The erasure sender (§9.7.2) uses the
   same id.
 
+**Amplitude shaping (opt-in, per tenant).** Two optional blocks under the
+plan's `destinations.amplitude` change the Amplitude payload only; every other
+destination gets the properties as sent. A tenant that sets neither sends
+Amplitude its properties unchanged. Both work on **canonical** property names
+and run before the §6.2 rename, so a rename can't hide a key from them, and
+both are refused anywhere but under `amplitude`.
+
+- `normalize_values` — `{ "<canonical key>": rule }`. A rule is `case`:
+  `lower` (trim, lowercase) or `snake` (lowercase; each run of characters that
+  are not letters or digits, in any script, becomes one `_`), with optional
+  `split_camel_case` (`snake` only: `priceHighToLow` → `price_high_to_low`),
+  `strip_suffix` (a regex whose first match is removed first, e.g.
+  `-[a-z0-9]{5}$` for a slug's random tag) and `map` (exact substitutions on
+  the normalized value). Only string values change, and a rule that would leave
+  nothing sends the value unchanged. A `map` key that isn't already in
+  normalized form could never match and fails the plan load, as do an unknown
+  `case`, an invalid regex and unknown keys.
+- `items` — `single_item_events` carry one product as flat keys (`product_id`,
+  `price`, `quantity`, …); `multi_item_events` carry index-aligned arrays
+  (`product_ids[i]`, `prices[i]`, …). Each product becomes one entry of
+  `event_properties.items`, with GA4-style item keys (`item_id`, `item_brand`,
+  …) and `quantity` defaulting to 1. `item_category_keys` lists event-level
+  properties copied into every item as `item_category`, `item_category2`, … in
+  order (at most 4); the product's own `category_name` takes the next level.
+  Item values get the `normalize_values` rule of their singular key
+  (`brand_names[i]` as `brand_name`). A product without an id is not an item,
+  and an event with none gets no `items` key, so the flat keys stay. When items
+  are built, the keys they carry leave the top level (on a multi-item event,
+  only actual arrays), and EP owns `items`: a producer's own copy is replaced,
+  not duplicated. Listed events must exist and route to `amplitude`.
+
 **Amplitude's user_id-only path.** Amplitude HTTP V2 requires `user_id` **or**
 `device_id` and returns 400 only when both are absent; with no `device_id` it
 sets one to a hashed version of the `user_id`. That hash is deterministic, so

@@ -1,172 +1,133 @@
 using System.Text.Json;
+using EventPump.Config;
 using EventPump.Senders;
 using Xunit;
 
 namespace EventPump.Tests;
 
 /// <summary>
-/// Unit tests for <see cref="AmplitudeValueNormalizer"/>. Confirms the TSD
-/// stable-key contract is enforced on the allowlisted Amplitude properties
-/// (tab_name / click_text / sort_type / category_name / collection_name)
-/// and that everything else passes through so other destinations stay
-/// unaffected.
+/// SPEC §12 `destinations.amplitude.normalize_values`: each rule kind, the
+/// values a rule must leave alone, and the plan-load refusals. The sender
+/// side is covered end to end in AmplitudeItemsBuilderTests.
 /// </summary>
 public class AmplitudeValueNormalizerTests
 {
-    private static JsonElement S(string v) => JsonDocument.Parse($"\"{v}\"").RootElement;
-    private static JsonElement Num(string v) => JsonDocument.Parse(v).RootElement;
+    private static ValueNormalization Rule(string ruleJson) => TrackingPlan.Parse(
+        $$"""{ "events": {}, "destinations": { "amplitude": { "normalize_values": { "k": {{ruleJson}} } } } }""")
+        .Destinations["amplitude"].NormalizeValues!["k"];
 
-    // ---------------------------------------------------------- tab_name
+    private static readonly ValueNormalization Lower = Rule("""{ "case": "lower" }""");
+    private static readonly ValueNormalization Snake = Rule("""{ "case": "snake" }""");
 
     [Theory]
     [InlineData("WishList", "wishlist")]
-    [InlineData("Home", "home")]
-    [InlineData("Cart", "cart")]
-    [InlineData("Categories", "categories")]
-    [InlineData("account", "account")] // already normal
-    public void TabName_lowercases(string raw, string expected)
-    {
-        Assert.Equal(expected, AmplitudeValueNormalizer.NormalizeOrNull("tab_name", S(raw)));
-    }
+    [InlineData(" Home ", "home")]
+    [InlineData("Gift Cards", "gift cards")] // lower keeps spaces
+    public void Lower_trims_and_lowercases(string raw, string expected) => Assert.Equal(expected, Lower.Apply(raw));
 
     [Theory]
-    [InlineData("Profile", "account")]
-    [InlineData("profile", "account")]
-    [InlineData("PROFILE", "account")]
-    public void TabName_remaps_profile_to_account(string raw, string expected)
+    [InlineData("Profile")]
+    [InlineData("PROFILE")]
+    public void Map_applies_after_the_case_rule(string raw)
     {
-        Assert.Equal(expected, AmplitudeValueNormalizer.NormalizeOrNull("tab_name", S(raw)));
+        var rule = Rule("""{ "case": "lower", "map": { "profile": "account" } }""");
+        Assert.Equal("account", rule.Apply(raw));
+        Assert.Equal("home", rule.Apply("Home"));
     }
-
-    // -------------------------------------------------------- click_text
-
-    [Theory]
-    [InlineData("Brands", "brands")]
-    [InlineData("Sellers", "sellers")]
-    [InlineData("Zain Vanity Numbers", "zain vanity numbers")] // LowerOnly keeps spaces
-    public void ClickText_lowercases(string raw, string expected)
-    {
-        Assert.Equal(expected, AmplitudeValueNormalizer.NormalizeOrNull("click_text", S(raw)));
-    }
-
-    // ---------------------------------------------------------- sort_type
-
-    [Theory]
-    [InlineData("priceHighToLow", "price_high_to_low")]
-    [InlineData("priceLowToHigh", "price_low_to_high")]
-    [InlineData("relevance", "relevance")]
-    [InlineData("newest", "newest")]
-    [InlineData("Discount", "discount")]
-    public void SortType_snake_cases_camel_input(string raw, string expected)
-    {
-        Assert.Equal(expected, AmplitudeValueNormalizer.NormalizeOrNull("sort_type", S(raw)));
-    }
-
-    // ------------------------------------------------------ category_name
 
     [Theory]
     [InlineData("Home Security", "home_security")]
     [InlineData("Mobiles & Tablets", "mobiles_tablets")]
-    [InlineData("zain-products-eg852", "zain_products_eg852")]
-    [InlineData("Laptops & PCs", "laptops_pcs")] // '&' + spaces collapse to one '_'
-    [InlineData("Home  Security", "home_security")] // collapses repeated separators
-    public void CategoryName_snake_cases(string raw, string expected)
-    {
-        Assert.Equal(expected, AmplitudeValueNormalizer.NormalizeOrNull("category_name", S(raw)));
-    }
-
-    // ---------------------------------------------------- collection_name
-
-    [Theory]
-    [InlineData("Black friday discounts", "black_friday_discounts")]
-    [InlineData("Top Picks", "top_picks")]
-    [InlineData("Discounts & Offers", "discounts_offers")]
-    public void CollectionName_snake_cases(string raw, string expected)
-    {
-        Assert.Equal(expected, AmplitudeValueNormalizer.NormalizeOrNull("collection_name", S(raw)));
-    }
-
-    // -------------------------------------------------------- banner_name
-
-    [Theory]
-    [InlineData("Tablets", "tablets")]
+    [InlineData("Home  Security", "home_security")]
+    [InlineData("-Home Security-", "home_security")]
     [InlineData("World Cup 2026", "world_cup_2026")]
-    [InlineData("Scratch & Win", "scratch_win")]
-    public void BannerName_snake_cases(string raw, string expected)
-    {
-        Assert.Equal(expected, AmplitudeValueNormalizer.NormalizeOrNull("banner_name", S(raw)));
-    }
-
-    // --------------------------------------------------------- brand_name
+    // No camelCase split by default: one label, one key, whatever its casing.
+    [InlineData("OnePlus", "oneplus")]
+    [InlineData("5G Routers", "5g_routers")]
+    public void Snake_lowercases_and_joins_words(string raw, string expected) => Assert.Equal(expected, Snake.Apply(raw));
 
     [Theory]
-    [InlineData("hisense-ejjpp", "hisense")] // dmart suffix stripped
-    [InlineData("Hisense-EJJPP", "hisense")] // case-insensitive strip
-    [InlineData("samsung", "samsung")]       // no suffix, passes through
-    [InlineData("Apple", "apple")]           // no suffix, lowercased
-    [InlineData("pepsi-cola-abcde", "pepsi_cola")] // only the LAST segment goes
-    public void BrandName_strips_dmart_suffix(string raw, string expected)
-    {
-        Assert.Equal(expected, AmplitudeValueNormalizer.NormalizeOrNull("brand_name", S(raw)));
-    }
-
-    // -------------------------------------------------------- seller_name
+    [InlineData("هواتف ذكية", "هواتف_ذكية")]
+    [InlineData("مُنتجات", "مُنتجات")]          // a diacritic doesn't split the word
+    [InlineData("Café Crème", "café_crème")]
+    public void Snake_keeps_letters_of_every_script(string raw, string expected) => Assert.Equal(expected, Snake.Apply(raw));
 
     [Theory]
-    [InlineData("Zainiraq", "zainiraq")]                          // TitleCase passthrough
-    [InlineData("alae556", "alae556")]
-    [InlineData("DNA", "dna")]
-    [InlineData("nextgeneration-info", "nextgeneration_info")]    // '-info' is meaningful; KEEP
-    [InlineData("karadahstoregaming-info", "karadahstoregaming_info")]
-    [InlineData("Next Generation", "next_generation")]
-    public void SellerName_lower_snakes_but_keeps_hyphen_segments(string raw, string expected)
-    {
-        Assert.Equal(expected, AmplitudeValueNormalizer.NormalizeOrNull("seller_name", S(raw)));
-    }
+    [InlineData("priceHighToLow", "price_high_to_low")]
+    [InlineData("relevance", "relevance")]
+    [InlineData("Discount", "discount")]
+    public void Split_camel_case_breaks_on_uppercase(string raw, string expected) =>
+        Assert.Equal(expected, Rule("""{ "case": "snake", "split_camel_case": true }""").Apply(raw));
 
-    // ----------------------------------------------------- pass-through
+    [Theory]
+    [InlineData("acme-x7k2q", "acme")]            // a slug's random tag
+    [InlineData("acme-home-x7k2q", "acme_home")]  // only the tag goes
+    [InlineData("Coca-Cola", "coca_cola")]        // a label's hyphen is not a tag
+    [InlineData("Mercedes-Benz", "mercedes_benz")]
+    [InlineData("hewlett-packard", "hewlett_packard")]
+    [InlineData("acme", "acme")]
+    [InlineData("-x7k2q", "x7k2q")]               // nothing left: the value is kept whole
+    public void Strip_suffix_removes_only_what_it_matches(string raw, string expected) =>
+        Assert.Equal(expected, Rule("""{ "case": "snake", "strip_suffix": "-[a-z0-9]{5}$" }""").Apply(raw));
 
-    [Fact]
-    public void Non_allowlisted_key_passes_through_as_null()
-    {
-        Assert.Null(AmplitudeValueNormalizer.NormalizeOrNull("search_term", S("iPhone 15")));
-        Assert.Null(AmplitudeValueNormalizer.NormalizeOrNull("product_name", S("Samsung Galaxy A17")));
-        Assert.Null(AmplitudeValueNormalizer.NormalizeOrNull("journey_name", S("zain_mart")));
-    }
-
-    [Fact]
-    public void Non_string_value_passes_through_as_null()
-    {
-        // results_count-shaped number, boolean, null all bypass the transform
-        Assert.Null(AmplitudeValueNormalizer.NormalizeOrNull("category_name", Num("42")));
-        Assert.Null(AmplitudeValueNormalizer.NormalizeOrNull("category_name", JsonDocument.Parse("true").RootElement));
-        Assert.Null(AmplitudeValueNormalizer.NormalizeOrNull("category_name", JsonDocument.Parse("null").RootElement));
-    }
+    [Theory]
+    [InlineData("")]
+    [InlineData("!!!")]
+    [InlineData("   ")]
+    public void A_snake_rule_that_leaves_nothing_passes_the_value_through(string raw) => Assert.Null(Snake.Apply(raw));
 
     [Fact]
-    public void Empty_string_passes_through_as_null()
-    {
-        // Rather than emitting an empty-string override, leave the raw
-        // value in place so the sender's downstream behaviour is unchanged.
-        Assert.Null(AmplitudeValueNormalizer.NormalizeOrNull("category_name", S("")));
-    }
+    public void A_blank_value_passes_through_a_lower_rule() => Assert.Null(Lower.Apply("   "));
 
     [Fact]
-    public void Trailing_and_leading_separators_are_trimmed()
+    public void Only_listed_keys_and_string_values_are_normalized()
     {
-        Assert.Equal("home_security",
-            AmplitudeValueNormalizer.NormalizeOrNull("category_name", S("  Home Security  ")));
-        Assert.Equal("home_security",
-            AmplitudeValueNormalizer.NormalizeOrNull("category_name", S("-Home Security-")));
+        var rules = new Dictionary<string, ValueNormalization> { ["category_name"] = Snake };
+        JsonElement Json(string json) => JsonDocument.Parse(json).RootElement;
+
+        Assert.Equal("home_security", AmplitudeValueNormalizer.NormalizeOrNull(rules, "category_name", Json("\"Home Security\"")));
+        Assert.Null(AmplitudeValueNormalizer.NormalizeOrNull(rules, "search_term", Json("\"Home Security\"")));
+        Assert.Null(AmplitudeValueNormalizer.NormalizeOrNull(rules, "category_name", Json("42")));
+        Assert.Null(AmplitudeValueNormalizer.NormalizeOrNull(rules, "category_name", Json("null")));
+        Assert.Null(AmplitudeValueNormalizer.NormalizeOrNull(null, "category_name", Json("\"Home Security\"")));
     }
 
-    // ----------------------------------------------------- state name casing
+    private const string Routed = """
+        "events": {
+          "product_viewed": { "origin": "client", "destinations": ["amplitude"] },
+          "cart_viewed":    { "origin": "client", "destinations": ["amplitude"] },
+          "page_viewed":    { "origin": "client", "destinations": ["ga4"] }
+        }
+        """;
 
-    [Fact]
-    public void Default_state_name_lowercases()
+    [Theory]
+    [InlineData("""{ "normalize_values": { "k": { "case": "title" } } }""", "case must be lower|snake")]
+    [InlineData("""{ "normalize_values": { "k": { "case": "lower", "split_camel_case": true } } }""", "only valid with case snake")]
+    [InlineData("""{ "normalize_values": { "k": { "case": "snake", "strip_suffix": "([" } } }""", "not a valid regex")]
+    [InlineData("""{ "normalize_values": { "k": { "case": "lower", "map": { "Profile": "account" } } } }""", "map key 'Profile' can never match")]
+    [InlineData("""{ "normalize_values": { "k": { "case": "lower", "map": { "profile": "" } } } }""", "must not be empty")]
+    [InlineData("""{ "normalize_values": { "k": { "case": "lower", "strip_sufix": "-x" } } }""", "strip_sufix")]
+    [InlineData("""{ "normalize_values": { "k": null } }""", "must be an object")]
+    [InlineData("""{ "items": { "single_item_events": ["page_viewed"] } }""", "'page_viewed', which is not an event routed to amplitude")]
+    [InlineData("""{ "items": { "single_item_events": ["product_added"] } }""", "'product_added', which is not an event routed to amplitude")]
+    [InlineData("""{ "items": { "multi_item_events": [null] } }""", "'null', which is not an event routed to amplitude")]
+    [InlineData("""{ "items": { "single_item_events": ["cart_viewed"], "multi_item_events": ["cart_viewed"] } }""", "more than once")]
+    [InlineData("""{ "items": { "multi_item_events": ["cart_viewed"], "item_category_keys": ["a", "b", "c", "d", "e"] } }""", "at most 4")]
+    [InlineData("""{ "items": { "single_item_events": ["product_viewed"], "single_events": [] } }""", "single_events")]
+    public void Plan_load_refuses_a_shaping_mistake(string amplitudeBlock, string expectedFragment)
     {
-        Assert.Equal("baghdad", AmplitudeValueNormalizer.NormalizeOrNull("default_state_name", S("Baghdad")));
-        Assert.Equal("baghdad", AmplitudeValueNormalizer.NormalizeOrNull("default_state_name", S("baghdad")));
-        Assert.Equal("erbil",   AmplitudeValueNormalizer.NormalizeOrNull("default_state_name", S("Erbil")));
+        var error = Assert.Throws<InvalidDataException>(() => TrackingPlan.Parse(
+            $$"""{ {{Routed}}, "destinations": { "amplitude": {{amplitudeBlock}} } }"""));
+        Assert.Contains(expectedFragment, error.Message);
+    }
+
+    [Theory]
+    [InlineData("ga4")]
+    [InlineData("moengage")]
+    public void Shaping_is_only_valid_under_amplitude(string destination)
+    {
+        var error = Assert.Throws<InvalidDataException>(() => TrackingPlan.Parse(
+            $$"""{ {{Routed}}, "destinations": { "{{destination}}": { "normalize_values": { "k": { "case": "lower" } } } } }"""));
+        Assert.Contains("only valid under amplitude", error.Message);
     }
 }

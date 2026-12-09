@@ -362,6 +362,22 @@
     },
 
     "amplitude": {
+      // Off unless set (SPEC §12): shaping on the Amplitude payload only;
+      // MoEngage, GA4 and the rest keep the properties as sent.
+      // normalize_values rewrites each listed property's value, keyed by
+      // canonical name, so Amplitude groups on one stable form of a label.
+      // items lifts the listed events' product keys into an items[] array:
+      // single_item_events carry one product as flat keys (product_id, price,
+      // ...), multi_item_events index-aligned arrays (product_ids, prices, ...).
+      // "normalize_values": {
+      //   "category_name": { "case": "snake" },
+      //   "brand_name":    { "case": "snake", "strip_suffix": "-[a-z0-9]{5}$" },
+      //   "label":         { "case": "lower", "map": { "profile": "account" } }
+      // },
+      // "items": {
+      //   "single_item_events": ["product_viewed", "product_added", "product_removed"],
+      //   "item_category_keys": []
+      // },
       "events": {
         "user_signed_up":                { "name": "User Signed Up",   "properties": { "user_id": "user_id", "method": "method", "type": "type" } },
         "user_logged_in":                { "name": "User Logged In",   "properties": { "user_id": "user_id", "method": "method", "type": "type" } },

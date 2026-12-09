@@ -179,9 +179,53 @@ public sealed class TrackingPlan
                     }
                 }
             }
+            ValidateAmplitudeShaping(plan, destName, dest);
         }
 
         return plan;
+    }
+
+    /// <summary>
+    /// SPEC §12: the Amplitude-only shaping blocks. Each mistake here would
+    /// otherwise load clean and leave the shaping silently off for an event or
+    /// a remap, so all of them fail the plan load.
+    /// </summary>
+    private static void ValidateAmplitudeShaping(TrackingPlan plan, string destName, DestinationOverrides dest)
+    {
+        if (dest.NormalizeValues is null && dest.Items is null) return;
+        if (destName != "amplitude")
+            throw new InvalidDataException(
+                $"tracking plan: destinations.{destName}: normalize_values and items are only valid under amplitude");
+
+        foreach (var (key, rule) in dest.NormalizeValues ?? [])
+        {
+            if (rule is null)
+                throw new InvalidDataException($"tracking plan: destinations.amplitude.normalize_values.{key} must be an object");
+            rule.Validate($"destinations.amplitude.normalize_values.{key}");
+        }
+
+        if (dest.Items is not { } items) return;
+        // JSON null arrives as a null array, which the checks below read as empty.
+        items.SingleItemEvents ??= [];
+        items.MultiItemEvents ??= [];
+        items.ItemCategoryKeys ??= [];
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var evtName in items.SingleItemEvents.Concat(items.MultiItemEvents))
+        {
+            if (evtName is null || !plan.Events.TryGetValue(evtName, out var evt) || !evt.Destinations.Contains("amplitude"))
+                throw new InvalidDataException(
+                    $"tracking plan: destinations.amplitude.items lists '{evtName ?? "null"}', which is not an event routed to amplitude");
+            if (!seen.Add(evtName))
+                throw new InvalidDataException(
+                    $"tracking plan: destinations.amplitude.items lists '{evtName}' more than once");
+        }
+        if (items.ItemCategoryKeys.Length >= ItemsShaping.MaxCategoryLevels
+            || items.ItemCategoryKeys.Any(string.IsNullOrEmpty))
+        {
+            throw new InvalidDataException(
+                $"tracking plan: destinations.amplitude.items.item_category_keys takes at most " +
+                $"{ItemsShaping.MaxCategoryLevels - 1} non-empty property names (the product's category takes the next level)");
+        }
     }
 
     public static TrackingPlan Load(string path) => Parse(File.ReadAllText(path));
@@ -294,6 +338,14 @@ public sealed class DestinationOverrides
 {
     [JsonPropertyName("events")]
     public Dictionary<string, EventOverride> Events { get; set; } = [];
+
+    /// <summary>SPEC §12, `amplitude` only: per-property value normalization, keyed by canonical name.</summary>
+    [JsonPropertyName("normalize_values")]
+    public Dictionary<string, ValueNormalization>? NormalizeValues { get; set; }
+
+    /// <summary>SPEC §12, `amplitude` only: which events get an `items[]` array.</summary>
+    [JsonPropertyName("items")]
+    public ItemsShaping? Items { get; set; }
 }
 
 public sealed class EventOverride

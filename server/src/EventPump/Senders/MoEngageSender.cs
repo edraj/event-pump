@@ -23,11 +23,15 @@ public sealed class MoEngageSender : IDestinationSender
     private readonly TenantConfig _tenant;
     private readonly TrackingPlan _plan;
     private readonly HttpClient _http;
+    private readonly string[] _productsAsArrays;
 
     public MoEngageSender(TenantConfig tenant, int senderTimeoutMs, HttpMessageHandler? handler = null)
     {
         _tenant = tenant;
         _plan = tenant.Plan;
+        _productsAsArrays = _plan.Destinations.TryGetValue("moengage", out var dest)
+            ? dest.ProductsAsArrays ?? []
+            : [];
         _http = SenderUtil.CreateClient(senderTimeoutMs, handler);
         _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
             "Basic",
@@ -42,9 +46,17 @@ public sealed class MoEngageSender : IDestinationSender
         var customerId = CustomerId(item);
         if (customerId is null) return SenderUtil.MissingIdentity(item, "no_user_id");
 
+        // SPEC §12: the tenant's products_as_arrays events fan products[] out
+        // on canonical keys, so the rename below applies to the arrays too.
+        var canonicalJson = item.PropertiesJson;
+        if (Array.IndexOf(_productsAsArrays, item.EventName) >= 0)
+        {
+            using var canonical = JsonDocument.Parse(canonicalJson);
+            canonicalJson = MoEngageProductsFanOut.FanOutOrNull(canonical.RootElement) ?? canonicalJson;
+        }
         // SPEC §6.2 R3: rename property keys before writing attributes.
         using var properties = JsonDocument.Parse(
-            _plan.ResolvePropertiesJson(item.EventName, "moengage", item.PropertiesJson));
+            _plan.ResolvePropertiesJson(item.EventName, "moengage", canonicalJson));
         var platform = ResolvePlatform(item);
 
         var payload = SenderUtil.WriteJson(writer =>

@@ -10,7 +10,7 @@
 %global debug_package %{nil}
 
 Name:           eventpump
-Version:        0.8.9
+Version:        0.8.10
 Release:        1%{?dist}
 Summary:        Event Pump first-party event pipeline (ingestion API + delivery worker)
 License:        AGPL-3.0-only
@@ -179,6 +179,26 @@ fi
 %{_datadir}/eventpump/nginx/
 
 %changelog
+* Sun Dec 13 2026 Kefah Issa <kefah.issa@gmail.com> - 0.8.10-1
+- Upgrades no longer restart the services. Run `eventpump migrate`, then
+  restart both services yourself; until you do, the old version keeps
+  running. Upgrading from 0.8.9 or earlier still restarts, because RPM runs
+  the old package's %%postun, so stop both services before that upgrade
+  (README) (#76).
+- Opt-in, per-tenant shaping of the Amplitude and MoEngage payloads (SPEC
+  §12). A tenant file that sets none of the new keys sends exactly what it
+  did before (#79):
+  - destinations.amplitude.normalize_values rewrites listed property values
+    to one stable form (lower or snake case, a suffix regex, a value map).
+  - destinations.amplitude.items builds event_properties.items[] from a
+    single product's flat keys or a multi-item event's products list, with
+    a fallback to index-aligned arrays from older producers.
+  - destinations.moengage.products_as_arrays sends the listed events'
+    products list to MoEngage as parallel arrays (product_ids, prices, ...).
+  A mistake in these blocks fails the tenant file's load, and the services
+  refuse to start until it is fixed.
+- No migrations in this release.
+
 * Tue Nov 03 2026 Kefah Issa <kefah.issa@gmail.com> - 0.8.9-1
 - MIGRATIONS: run `eventpump migrate` before starting the new binaries.
   0015 adds identity_registry.amplitude_session_id, which the worker reads

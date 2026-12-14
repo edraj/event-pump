@@ -109,8 +109,18 @@ public static class AmplitudeItemsBuilder
             : ProductKeyOfArray.ContainsKey(canonicalKey);
     }
 
-    private static bool HasProductsList(JsonElement props) =>
-        props.TryGetProperty(ProductsKey, out var products) && products.ValueKind == JsonValueKind.Array;
+    // Only treats `products` as the canonical list when it holds at least one
+    // object: older producers sent it as an array of product-page URLs, and we
+    // fall back to the parallel arrays they also sent (product_ids, …) and
+    // leave the URL array alone at the top level.
+    private static bool HasProductsList(JsonElement props)
+    {
+        if (!props.TryGetProperty(ProductsKey, out var products)
+            || products.ValueKind != JsonValueKind.Array) return false;
+        foreach (var element in products.EnumerateArray())
+            if (element.ValueKind == JsonValueKind.Object) return true;
+        return false;
+    }
 
     private static int WriteSingleItem(
         Utf8JsonWriter writer, ItemsShaping shaping, IReadOnlyDictionary<string, ValueNormalization>? rules,

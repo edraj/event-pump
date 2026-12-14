@@ -401,6 +401,47 @@ public class AmplitudeItemsBuilderTests
         Assert.Equal("p-old", props.GetProperty("product_ids")[0].GetString()); // not what the items carry
     }
 
+    // Older mobile builds send `products` as product-page URLs alongside the
+    // parallel arrays. Items[] falls back to those arrays and the URL list
+    // stays at the top so it still reaches Amplitude.
+    [Fact]
+    public async Task A_products_array_of_non_objects_falls_back_to_parallel_arrays()
+    {
+        var props = await AmplitudeProps(Plan(), "cart_viewed", $$"""
+            {
+              "products": ["https://shop.example.com/p/acme-speaker", "https://shop.example.com/p/globex-lamp"],
+              "product_ids": ["p-1", "p-2"],
+              "product_names": ["Acme Speaker", "Globex Lamp"],
+              "prices": [120, 200],
+              "quantities": [2, 1],
+              "value": 440
+            }
+            """);
+
+        var items = props.GetProperty("items");
+        Assert.Equal(2, items.GetArrayLength());
+        Assert.Equal("p-1", items[0].GetProperty("item_id").GetString());
+        Assert.Equal("p-2", items[1].GetProperty("item_id").GetString());
+        // Parallel arrays lifted into items[].
+        foreach (var lifted in new[] { "product_ids", "product_names", "prices", "quantities" })
+            Assert.False(props.TryGetProperty(lifted, out _), lifted);
+        // URL list preserved at the top so it still reaches Amplitude.
+        var urls = props.GetProperty("products");
+        Assert.Equal(2, urls.GetArrayLength());
+        Assert.Equal("https://shop.example.com/p/acme-speaker", urls[0].GetString());
+        Assert.Equal(440, props.GetProperty("value").GetInt32());
+    }
+
+    [Fact]
+    public async Task An_empty_products_array_falls_back_to_parallel_arrays()
+    {
+        var props = await AmplitudeProps(Plan(), "cart_viewed",
+            """{"products":[],"product_ids":["p-1"],"prices":[100]}""");
+
+        Assert.Equal("p-1", Assert.Single(props.GetProperty("items").EnumerateArray()).GetProperty("item_id").GetString());
+        Assert.Empty(props.GetProperty("products").EnumerateArray());
+    }
+
     [Fact]
     public async Task An_event_not_listed_gets_no_items()
     {

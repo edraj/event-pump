@@ -10,7 +10,7 @@
 %global debug_package %{nil}
 
 Name:           eventpump
-Version:        0.8.10
+Version:        0.8.11
 Release:        1%{?dist}
 Summary:        Event Pump first-party event pipeline (ingestion API + delivery worker)
 License:        AGPL-3.0-only
@@ -179,6 +179,16 @@ fi
 %{_datadir}/eventpump/nginx/
 
 %changelog
+* Mon Dec 14 2026 Kefah Issa <kefah.issa@gmail.com> - 0.8.11-1
+- Amplitude items[]: a multi-item event whose `products` array holds no
+  objects (for example a list of product-page URLs from an older app) now
+  falls back to the parallel arrays (product_ids, product_names, ...) for
+  items[], and the `products` array is left at the top level. Before, such
+  an event got no items[] (#82).
+- libphonenumber-csharp 9.0.42 -> 9.0.45 (#80).
+- No migrations. Restart both services after the upgrade (0.8.10 and later
+  do not restart on upgrade).
+
 * Sun Dec 13 2026 Kefah Issa <kefah.issa@gmail.com> - 0.8.10-1
 - Upgrades no longer restart the services. Run `eventpump migrate`, then
   restart both services yourself; until you do, the old version keeps
